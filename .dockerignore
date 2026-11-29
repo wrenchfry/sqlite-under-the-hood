@@ -3,4 +3,7 @@
 **/bin
 **/obj
 **/TestResults
+**/node_modules
+tests/web/artifacts
+tests/web/before-*.png
 data

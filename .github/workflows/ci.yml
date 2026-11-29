@@ -27,6 +27,7 @@ jobs:
           node-version: '22'
       - run: dotnet build SqliteUnderTheHood.csproj --configuration Release
       - run: npm ci --prefix tests/web --ignore-scripts
+      - run: npm run format:check --prefix tests/web
       - shell: bash
         run: |
           dotnet bin/Release/net10.0/SqliteUnderTheHood.dll --urls http://127.0.0.1:5087 &
@@ -37,3 +38,9 @@ jobs:
             sleep 1
           done
           npm test --prefix tests/web
+          npm run test:browser --prefix tests/web
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: web-review-artifacts
+          path: tests/web/artifacts

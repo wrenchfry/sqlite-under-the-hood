@@ -1,6 +1,15 @@
 {
   "name": "sqlite-explorer-web-tests",
   "private": true,
-  "scripts": { "test": "node smoke.cjs" },
-  "devDependencies": { "jsdom": "27.0.1" }
+  "scripts": {
+    "test": "node smoke.cjs",
+    "test:browser": "node browser.cjs",
+    "format:check": "prettier --check ../../wwwroot/index.html ../../wwwroot/style.css ../../wwwroot/app.js browser.cjs smoke.cjs"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "jsdom": "27.0.1",
+    "playwright-core": "1.65.1",
+    "prettier": "3.10.1"
+  }
 }

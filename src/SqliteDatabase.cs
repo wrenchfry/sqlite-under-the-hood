@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace SqliteUnderTheHood;
 
@@ -9,44 +8,45 @@ namespace SqliteUnderTheHood;
 /// Reads the SQLite file format needed by the inspector without using a SQLite driver.
 /// The implementation is intentionally read-only and supports a focused subset of page types.
 /// </summary>
-public sealed class SqliteDatabase : IDisposable
+public sealed partial class SqliteDatabase : IDisposable
 {
-    private const int MaximumFileBytes = 10 * 1024 * 1024;
-    private readonly byte[] bytes;
+    private const int MaximumPayloadBytes = 32 * 1024 * 1024;
+    private readonly PageFile bytes;
     private readonly List<TableDefinition> tables;
     private readonly int usablePageSize;
     private readonly Encoding encoding;
     public int PageSize { get; }
     public int PageCount => bytes.Length / PageSize;
-    public long FileSizeBytes => bytes.LongLength;
+    public long FileSizeBytes => bytes.FileLength;
     public string TextEncoding { get; }
     public IReadOnlyList<TableDefinition> Tables => tables;
+    public IReadOnlyList<IndexDefinition> Indexes { get; }
+    public WalInspection Wal => bytes.Wal;
 
-    public SqliteDatabase(string path)
+    public SqliteDatabase(string path, string? walPath = null)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        if (stream.Length is < 100 or > MaximumFileBytes)
+        if (File.Exists(path + "-journal") && new FileInfo(path + "-journal").Length > 0)
+            throw new InvalidDataException("A rollback journal is present. Export a consistent SQLite backup before inspection.");
+        bytes = new PageFile(path);
+        try
         {
-            throw new InvalidDataException("SQLite files must be between 100 bytes and 10 MB.");
-        }
-
-        bytes = new byte[checked((int)stream.Length)];
-        stream.ReadExactly(bytes);
-        if (Encoding.ASCII.GetString(bytes, 0, 16) != "SQLite format 3\0")
+        if (Encoding.ASCII.GetString(bytes.AsSpan(0, 16)) != "SQLite format 3\0")
         {
             throw new InvalidDataException("The file is not a SQLite 3 database.");
         }
 
         PageSize = Read16(16) is 1 ? 65536 : Read16(16);
-        if (PageSize < 512 || PageSize > 65536 || PageSize % 2 != 0)
+        if (PageSize < 512 || PageSize > 65536 || (PageSize & (PageSize - 1)) != 0)
         {
             throw new InvalidDataException("Invalid page size.");
         }
 
-        if (bytes.Length % PageSize != 0)
+        if (bytes.FileLength % PageSize != 0)
         {
             throw new InvalidDataException("The database file does not contain complete pages.");
         }
+
+        bytes.Configure(PageSize, walPath ?? (File.Exists(path + "-wal") ? path + "-wal" : null));
 
         if (bytes[18] is not (1 or 2) || bytes[19] is not (1 or 2))
         {
@@ -87,17 +87,23 @@ public sealed class SqliteDatabase : IDisposable
             throw new InvalidDataException("The SQLite header refers to pages beyond the end of the file.");
         }
 
-        tables = ReadPage(1)
+        var schema = ReadPage(1)
             .Select(row => new Schema(row.Text(0), row.Text(1), int.TryParse(row.Text(3), out var root) ? root : 0, row.Text(4)))
+            .ToList();
+        Indexes = schema.Where(x => x.Type.Equals("index", StringComparison.OrdinalIgnoreCase) && x.RootPage > 0)
+            .Select(x => new IndexDefinition(x.Name, x.RootPage, x.Sql)).ToList();
+        tables = schema
             .Where(x => x.Type.Equals("table", StringComparison.OrdinalIgnoreCase) && !x.Name.StartsWith("sqlite_", StringComparison.OrdinalIgnoreCase))
             .Where(x => x.RootPage > 0)
-            .Select(x => new TableDefinition(x.Name, x.RootPage, x.Sql, Columns(x.Sql), RowIdColumn(x.Sql))).ToList();
+            .Select(x => new TableDefinition(x.Name, x.RootPage, x.Sql, SchemaParser.Columns(x.Sql), SchemaParser.RowIdColumn(x.Sql))).ToList();
+        }
+        catch { bytes.Dispose(); throw; }
     }
 
     public TableDefinition GetTable(string name) => tables.FirstOrDefault(x => x.Name.Equals(Unquote(name), StringComparison.OrdinalIgnoreCase))
         ?? throw new ArgumentException($"No table named '{name}' exists in this database.");
     public IEnumerable<SqliteRow> ReadRows(TableDefinition table) => ReadPage(table.RootPage, table.RowIdColumn);
-    public DatabaseOverview Overview() => new(PageSize, PageCount, FileSizeBytes, TextEncoding, Tables);
+    public DatabaseOverview Overview() => new(PageSize, PageCount, FileSizeBytes, TextEncoding, Tables, Indexes, Wal.Message);
 
     public QueryResult RunQuery(string queryText, int maximumRows = 500)
     {
@@ -137,17 +143,25 @@ public sealed class SqliteDatabase : IDisposable
             truncated);
     }
 
-    public PageInspection InspectPage(int pageNumber, int maximumPreviewBytes = 256)
+    public PageInspection InspectPage(int pageNumber, int maximumPreviewBytes = 65536)
     {
-        if (maximumPreviewBytes is < 1 or > 1_024) throw new ArgumentOutOfRangeException(nameof(maximumPreviewBytes));
+        if (maximumPreviewBytes is < 1 or > 65536) throw new ArgumentOutOfRangeException(nameof(maximumPreviewBytes));
 
         var pageStart = PageStart(pageNumber);
+        var headerOffset = pageNumber == 1 ? 100 : 0;
+        if (bytes[pageStart + headerOffset] is not (0x02 or 0x05 or 0x0a or 0x0d))
+            return new PageInspection(pageNumber, "Raw / overflow / freelist page", 0, [], [],
+                Convert.ToHexString(bytes.AsSpan(pageStart, Math.Min(maximumPreviewBytes, PageSize))), []);
         var pageHeader = ReadBtreeHeader(pageNumber);
-        var cells = pageHeader.PageType == 0x0d
-            ? pageHeader.CellOffsets.Select((offset, index) => DescribeLeafCell(pageNumber, index, offset)).ToList()
-            : pageHeader.CellOffsets.Select((offset, index) => new PageCell(index, offset - PageStart(pageNumber), null, null, [])).ToList();
-        var children = pageHeader.PageType == 0x05 ? pageHeader.ChildPages : [];
+        var cells = pageHeader.CellOffsets.Select((offset, index) => DescribeCell(pageNumber, index, offset, pageHeader.PageType)).ToList();
+        var children = pageHeader.ChildPages;
         var previewLength = Math.Min(maximumPreviewBytes, PageSize);
+        var regions = new List<HexRegion>();
+        if (pageNumber == 1) regions.Add(new(0, 100, "Database header"));
+        var headerSize = pageHeader.PageType is 0x02 or 0x05 ? 12 : 8;
+        regions.Add(new(headerOffset, headerSize, "B-tree header"));
+        regions.Add(new(headerOffset + headerSize, cells.Count * 2, "Cell pointer array"));
+        regions.AddRange(cells.Select(cell => new HexRegion(cell.Offset, cell.Length, $"Cell {cell.Index + 1}")));
 
         return new PageInspection(
             pageNumber,
@@ -155,7 +169,7 @@ public sealed class SqliteDatabase : IDisposable
             pageHeader.CellOffsets.Count,
             children,
             cells,
-            Convert.ToHexString(bytes.AsSpan(pageStart, previewLength)));
+            Convert.ToHexString(bytes.AsSpan(pageStart, previewLength)), regions);
     }
 
     public IReadOnlyList<PageTreeNode> GetTableTree(string tableName)
@@ -163,7 +177,10 @@ public sealed class SqliteDatabase : IDisposable
         var nodes = new List<PageTreeNode>();
         var pendingPages = new Stack<int>();
         var visitedPages = new HashSet<int>();
-        pendingPages.Push(GetTable(tableName).RootPage);
+        var root = tables.FirstOrDefault(x => x.Name.Equals(tableName, StringComparison.OrdinalIgnoreCase))?.RootPage
+            ?? Indexes.FirstOrDefault(x => x.Name.Equals(tableName, StringComparison.OrdinalIgnoreCase))?.RootPage
+            ?? throw new ArgumentException($"No table or index named '{tableName}' exists.");
+        pendingPages.Push(root);
 
         while (pendingPages.TryPop(out var pageNumber))
         {
@@ -173,6 +190,7 @@ public sealed class SqliteDatabase : IDisposable
             }
 
             var pageHeader = ReadBtreeHeader(pageNumber);
+            if (nodes.Count >= 10_000) throw new NotSupportedException("Tree visualization is limited to 10,000 pages.");
             nodes.Add(new PageTreeNode(pageNumber, PageTypeName(pageHeader.PageType), pageHeader.CellOffsets.Count, pageHeader.ChildPages));
             for (var index = pageHeader.ChildPages.Count - 1; index >= 0; index--)
             {
@@ -183,17 +201,26 @@ public sealed class SqliteDatabase : IDisposable
         return nodes;
     }
 
-    public void Dispose() { }
+    public void Dispose() => bytes.Dispose();
 
-    private PageCell DescribeLeafCell(int page, int index, int offset)
+    private PageCell DescribeCell(int page, int index, int offset, byte type)
     {
+        var originalOffset = offset;
         var pageStart = PageStart(page);
         var pageEnd = pageStart + usablePageSize;
+        int? child = null;
+        if (type is 0x02 or 0x05) { child = ReadRequiredPageReference(offset); offset += 4; }
+        if (type == 0x05)
+        {
+            var (key, length) = Varint(offset, pageEnd);
+            return new PageCell(index, originalOffset - pageStart, unchecked((long)key), null, [], length + 4, [], child);
+        }
         var (payloadSize, payloadSizeBytes) = Varint(offset, pageEnd);
-        var (rowId, rowIdBytes) = Varint(checked(offset + payloadSizeBytes), pageEnd);
+        var (rowId, rowIdBytes) = type == 0x0d ? Varint(checked(offset + payloadSizeBytes), pageEnd) : (0UL, 0);
         var payloadOffset = checked(offset + payloadSizeBytes + rowIdBytes);
         var checkedSize = CheckedPayloadSize(payloadSize);
-        var localPayload = checkedSize <= usablePageSize - 35 ? checkedSize : LocalPayload(checkedSize);
+        var isIndex = type is 0x02 or 0x0a;
+        var localPayload = LocalPayload(checkedSize, isIndex);
         EnsureRange(payloadOffset, localPayload, pageEnd, "Record payload extends beyond its B-tree page.");
         if (localPayload < checkedSize)
         {
@@ -203,7 +230,9 @@ public sealed class SqliteDatabase : IDisposable
         var overflow = localPayload == checkedSize
             ? []
             : OverflowPageChain(payloadOffset + localPayload, checkedSize - localPayload);
-        return new PageCell(index, offset - pageStart, unchecked((long)rowId), checkedSize, overflow);
+        var values = RecordDecoder.Read(Payload(page, payloadOffset, checkedSize, isIndex), encoding).Select(SqliteRow.Format).ToList();
+        return new PageCell(index, originalOffset - pageStart, type == 0x0d ? unchecked((long)rowId) : null,
+            checkedSize, overflow, payloadOffset - originalOffset + localPayload + (overflow.Count > 0 ? 4 : 0), values, child);
     }
 
     private List<int> OverflowPageChain(int pointerOffset, int remaining)
@@ -330,21 +359,20 @@ public sealed class SqliteDatabase : IDisposable
                 var (rowId, idBytes) = Varint(checked(cell + sizeBytes), cellEnd);
                 var payloadOffset = checked(cell + sizeBytes + idBytes);
                 var payloadSize = CheckedPayloadSize(size);
-                yield return new SqliteRow(Record(Payload(pageNumber, payloadOffset, payloadSize)), unchecked((long)rowId), rowIdColumn);
+                yield return new SqliteRow(RecordDecoder.Read(Payload(pageNumber, payloadOffset, payloadSize), encoding), unchecked((long)rowId), rowIdColumn);
             }
         }
     }
 
-    private byte[] Payload(int page, int offset, int size)
+    private byte[] Payload(int page, int offset, int size, bool isIndex = false)
     {
         var pageEnd = PageStart(page) + usablePageSize;
-        var max = usablePageSize - 35;
-        var local = size <= max ? size : LocalPayload(size);
+        var local = LocalPayload(size, isIndex);
         EnsureRange(offset, local, pageEnd, "Record payload extends beyond its B-tree page.");
         if (local == size) return bytes[offset..(offset + size)];
 
         var result = new byte[size];
-        Buffer.BlockCopy(bytes, offset, result, 0, local);
+        bytes.CopyTo(offset, result, 0, local);
         var copied = local;
         EnsureRange(offset + local, sizeof(uint), pageEnd, "Overflow-page pointer extends beyond its B-tree page.");
         var nextPage = ReadPageReference(offset + local);
@@ -364,7 +392,7 @@ public sealed class SqliteDatabase : IDisposable
             var start = PageStart(nextPage);
             var amount = Math.Min(usablePageSize - 4, size - copied);
             EnsureRange(start + 4, amount, start + usablePageSize, "Overflow payload extends beyond its page.");
-            Buffer.BlockCopy(bytes, start + 4, result, copied, amount);
+            bytes.CopyTo(start + 4, result, copied, amount);
             copied += amount;
             nextPage = copied < size ? ReadPageReference(start) : 0;
         }
@@ -372,225 +400,15 @@ public sealed class SqliteDatabase : IDisposable
         return result;
     }
 
-    private int LocalPayload(int size)
+    private int LocalPayload(int size, bool isIndex = false)
     {
         // This is SQLite's formula for deciding how much of a large payload remains on the B-tree page.
         var minimum = ((usablePageSize - 12) * 32 / 255) - 23;
+        var maximum = isIndex ? ((usablePageSize - 12) * 64 / 255) - 23 : usablePageSize - 35;
+        if (size <= maximum) return size;
         var candidate = minimum + ((size - minimum) % (usablePageSize - 4));
-        return candidate <= usablePageSize - 35 ? candidate : minimum;
+        return candidate <= maximum ? candidate : minimum;
     }
-
-    private List<object?> Record(byte[] payload)
-    {
-        var (headerSize, headerBytes) = Varint(payload, 0);
-        if (headerSize < (ulong)headerBytes || headerSize > (ulong)payload.Length)
-        {
-            throw new InvalidDataException("Record header extends beyond its payload.");
-        }
-
-        var types = new List<ulong>();
-        var position = headerBytes;
-        while ((ulong)position < headerSize)
-        {
-            var (type, consumed) = Varint(payload, position);
-            types.Add(type);
-            position = checked(position + consumed);
-            if ((ulong)position > headerSize)
-            {
-                throw new InvalidDataException("Record serial types extend beyond the record header.");
-            }
-        }
-
-        var values = new List<object?>();
-        var body = (int)headerSize;
-        foreach (var type in types) values.Add(Value(payload, ref body, type));
-        return values;
-    }
-
-    private object? Value(byte[] payload, ref int position, ulong type)
-    {
-        var length = type switch
-        {
-            0 or 8 or 9 => 0,
-            1 => 1,
-            2 => 2,
-            3 => 3,
-            4 => 4,
-            5 => 6,
-            6 or 7 => 8,
-            >= 12 => checked((int)((type - (type % 2 == 0 ? 12UL : 13UL)) / 2)),
-            _ => throw new NotSupportedException($"SQLite serial type {type} is reserved.")
-        };
-        if (length > payload.Length - position) throw new InvalidDataException("Record extends beyond its payload.");
-        object? result = type switch
-        {
-            0 => null,
-            1 or 2 or 3 or 4 or 5 or 6 => Integer(payload.AsSpan(position, length)),
-            7 => BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64BigEndian(payload.AsSpan(position, 8))),
-            8 => 0L,
-            9 => 1L,
-            >= 12 when type % 2 == 0 => payload.AsSpan(position, length).ToArray(),
-            >= 13 => encoding.GetString(payload, position, length),
-            _ => throw new NotSupportedException($"SQLite serial type {type} is reserved.")
-        };
-        position += length;
-        return result;
-    }
-
-    private static long Integer(ReadOnlySpan<byte> value)
-    {
-        if (value.Length == 8) return BinaryPrimitives.ReadInt64BigEndian(value);
-        long result = 0;
-        foreach (var part in value) result = (result << 8) | part;
-        var bits = value.Length * 8;
-        return (result & (1L << (bits - 1))) == 0 ? result : result - (1L << bits);
-    }
-
-    private static List<string> Columns(string sql)
-    {
-        return TableDefinitions(sql)
-            .Select(definition => TryReadIdentifier(definition, out var name, out _) ? name : null)
-            .Where(name => name is not null)
-            .Cast<string>()
-            .Where(name => !IsTableConstraint(name))
-            .ToList();
-    }
-
-    private static string? RowIdColumn(string sql)
-    {
-        if (sql.Contains("WITHOUT ROWID", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        foreach (var definition in TableDefinitions(sql))
-        {
-            if (TryReadIdentifier(definition, out var name, out var identifierLength)
-                && !IsTableConstraint(name)
-                && Regex.IsMatch(
-                    definition[identifierLength..],
-                    "^\\s+INTEGER\\s+PRIMARY\\s+KEY(?!\\s+DESC\\b)",
-                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-                    TimeSpan.FromMilliseconds(100)))
-            {
-                return name;
-            }
-        }
-
-        return null;
-    }
-
-    private static List<string> TableDefinitions(string sql)
-    {
-        var openingParenthesis = sql.IndexOf('(');
-        if (openingParenthesis < 0)
-        {
-            return [];
-        }
-
-        var definitions = new List<string>();
-        var definitionStart = openingParenthesis + 1;
-        var nestedParentheses = 0;
-        var quoteEnd = '\0';
-        for (var index = definitionStart; index < sql.Length; index++)
-        {
-            var character = sql[index];
-            if (quoteEnd != '\0')
-            {
-                if (character == quoteEnd)
-                {
-                    if (index + 1 < sql.Length && sql[index + 1] == quoteEnd)
-                    {
-                        index++;
-                    }
-                    else
-                    {
-                        quoteEnd = '\0';
-                    }
-                }
-
-                continue;
-            }
-
-            if (character is '\'' or '"' or '`')
-            {
-                quoteEnd = character;
-            }
-            else if (character == '[')
-            {
-                quoteEnd = ']';
-            }
-            else if (character == '(')
-            {
-                nestedParentheses++;
-            }
-            else if (character == ')')
-            {
-                if (nestedParentheses == 0)
-                {
-                    definitions.Add(sql[definitionStart..index]);
-                    return definitions;
-                }
-
-                nestedParentheses--;
-            }
-            else if (character == ',' && nestedParentheses == 0)
-            {
-                definitions.Add(sql[definitionStart..index]);
-                definitionStart = index + 1;
-            }
-        }
-
-        throw new InvalidDataException("A table definition has unbalanced parentheses or quotes.");
-    }
-
-    private static bool TryReadIdentifier(string definition, out string name, out int identifierLength)
-    {
-        var start = definition.Length - definition.TrimStart().Length;
-        if (start == definition.Length)
-        {
-            name = string.Empty;
-            identifierLength = 0;
-            return false;
-        }
-
-        var first = definition[start];
-        if (first is '"' or '`' or '[')
-        {
-            var endQuote = first == '[' ? ']' : first;
-            var end = definition.IndexOf(endQuote, start + 1);
-            while (end >= 0 && endQuote != ']' && end + 1 < definition.Length && definition[end + 1] == endQuote)
-            {
-                end = definition.IndexOf(endQuote, end + 2);
-            }
-
-            if (end < 0)
-            {
-                throw new InvalidDataException("A table definition contains an unterminated quoted column name.");
-            }
-
-            identifierLength = end + 1;
-            name = Unquote(definition[start..identifierLength]);
-            return name.Length > 0;
-        }
-
-        var tokenEnd = start;
-        while (tokenEnd < definition.Length && !char.IsWhiteSpace(definition[tokenEnd]))
-        {
-            tokenEnd++;
-        }
-
-        identifierLength = tokenEnd;
-        name = Unquote(definition[start..tokenEnd]);
-        return name.Length > 0;
-    }
-
-    private static bool IsTableConstraint(string name) =>
-        name.Equals("CONSTRAINT", StringComparison.OrdinalIgnoreCase)
-        || name.Equals("PRIMARY", StringComparison.OrdinalIgnoreCase)
-        || name.Equals("UNIQUE", StringComparison.OrdinalIgnoreCase)
-        || name.Equals("CHECK", StringComparison.OrdinalIgnoreCase)
-        || name.Equals("FOREIGN", StringComparison.OrdinalIgnoreCase);
 
     private int PageStart(int page)
     {
@@ -640,7 +458,12 @@ public sealed class SqliteDatabase : IDisposable
 
     private static (ulong, int) Varint(byte[] source, int offset) => Varint(source, offset, source.Length);
 
-    private (ulong, int) Varint(int offset, int end) => Varint(bytes, offset, end);
+    private (ulong, int) Varint(int offset, int end)
+    {
+        var length = Math.Min(9, end - offset);
+        if (length <= 0) throw new InvalidDataException("Varint extends beyond available data.");
+        return Varint(bytes.AsSpan(offset, length).ToArray(), 0, length);
+    }
 
     private static (ulong, int) Varint(byte[] source, int offset, int end)
     {
@@ -662,7 +485,7 @@ public sealed class SqliteDatabase : IDisposable
 
     private static int CheckedPayloadSize(ulong payloadSize)
     {
-        if (payloadSize > MaximumFileBytes)
+        if (payloadSize > MaximumPayloadBytes)
         {
             throw new InvalidDataException("Record payload exceeds the supported database size.");
         }
@@ -686,35 +509,5 @@ public sealed class SqliteDatabase : IDisposable
         ['[', .. var content, ']'] => content,
         ['`', .. var content, '`'] => content,
         var raw => raw
-    };
-}
-
-public sealed record TableDefinition(string Name, int RootPage, string Sql, IReadOnlyList<string> Columns, string? RowIdColumn = null);
-public sealed record DatabaseOverview(int PageSize, int PageCount, long FileSizeBytes, string TextEncoding, IReadOnlyList<TableDefinition> Tables);
-public sealed record QueryResult(IReadOnlyList<string> Columns, IReadOnlyList<IReadOnlyList<string>> Rows, bool Truncated);
-public sealed record PageCell(int Index, int Offset, long? RowId, int? PayloadSize, IReadOnlyList<int> OverflowPages);
-public sealed record PageInspection(int PageNumber, string PageType, int CellCount, IReadOnlyList<int> ChildPages, IReadOnlyList<PageCell> Cells, string HexPreview);
-public sealed record PageTreeNode(int PageNumber, string PageType, int CellCount, IReadOnlyList<int> ChildPages);
-internal sealed record Schema(string Type, string Name, int RootPage, string Sql);
-
-public sealed class SqliteRow(IReadOnlyList<object?> values, long? rowId = null, string? rowIdColumn = null)
-{
-    public string Text(int index) => Format(values.ElementAtOrDefault(index));
-    public string ValueFor(string column, IReadOnlyList<string> columns) => Format(Raw(column, columns));
-    public object? Raw(string column, IReadOnlyList<string> columns)
-    {
-        var index = columns.ToList().FindIndex(x => x.Equals(SqliteDatabase.Unquote(column), StringComparison.OrdinalIgnoreCase));
-        if (index < 0) throw new ArgumentException($"No column named '{column}' exists in this table.");
-        var value = values.ElementAtOrDefault(index);
-        return value is null && rowId.HasValue && columns[index].Equals(rowIdColumn, StringComparison.OrdinalIgnoreCase)
-            ? rowId.Value
-            : value;
-    }
-    internal static string Format(object? value) => value switch
-    {
-        null => "NULL",
-        byte[] blob => $"X'{Convert.ToHexString(blob)}'",
-        IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
-        _ => value.ToString() ?? ""
     };
 }

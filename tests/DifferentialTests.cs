@@ -22,13 +22,13 @@ public sealed class DifferentialTests
             INSERT INTO values_table(value) VALUES
                 (NULL), (0), (1), (-1), (8.0), (3.5), ('8.0'), ('008'), ('8'), ('text'), ('TEXT'), ('text '),
                 (X'38'), (''), ('NULL'), (9007199254740993), (9223372036854775807), (-9223372036854775808),
-                (9007199254740992.0), ('3.0e+5'), ('not a number');
+                (9007199254740992.0), ('3.0e+5'), ('not a number'), (0.1), (1e-5), (1e15), (1e16), (1e-4);
             """);
         using var database = new SqliteDatabase(fixture.Path);
         using var connection = new SqliteConnection($"Data Source={fixture.Path};Mode=ReadOnly;Pooling=False");
         connection.Open();
         string[] literals = ["NULL", "0", "1", "-1", "8", "8.0", "3.5", "'8.0'", "'008'", "'8'", "'text'", "'TEXT'", "'text '", "X'38'", "''", "'NULL'", "9007199254740993", "9007199254740992.0", "9223372036854775807", "9223372036854775808.0", "-9223372036854775808", "'3.0e+5'", "300000", "'not a number'"];
-        foreach (var literal in literals)
+        foreach (var literal in literals.Concat(["0.1", "'0.1'", "1e-5", "1e15", "1e16", "1e-4", "-0.0"]))
             foreach (var op in new[] { "=", "!=", "==", "<>" })
                 Compare(connection, database, $"SELECT id FROM values_table WHERE value {op} {literal}");
         Compare(connection, database, "SELECT id FROM values_table WHERE value IS NULL");

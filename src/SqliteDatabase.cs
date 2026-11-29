@@ -193,6 +193,22 @@ public sealed partial class SqliteDatabase : IDisposable
         var pointerArrayBytes = checked(cellCount * sizeof(ushort));
         EnsureRange(pointerArray, pointerArrayBytes, pageStart + usablePageSize, "B-tree cell pointers extend beyond their page.");
         var firstCellOffset = checked(pointerArray + pointerArrayBytes);
+        var contentStart = Read16(headerOffset + 5) is 0 ? 65536 : Read16(headerOffset + 5);
+        if (contentStart < firstCellOffset - pageStart || contentStart > usablePageSize || bytes[headerOffset + 7] > 60)
+            throw new InvalidDataException($"Page {pageNumber} has an invalid cell-content boundary or fragment count.");
+        var freeblocks = new List<HexRegion>();
+        var block = (int)Read16(headerOffset + 1);
+        while (block != 0)
+        {
+            if (block < contentStart || block > usablePageSize - 4)
+                throw new InvalidDataException($"Page {pageNumber} has an invalid freeblock offset.");
+            var following = Read16(pageStart + block);
+            var size = Read16(pageStart + block + 2);
+            if (size < 4 || block + size > usablePageSize || following != 0 && following < block + size)
+                throw new InvalidDataException($"Page {pageNumber} has an overlapping or cyclic freeblock chain.");
+            freeblocks.Add(new(block, size, "Freeblock"));
+            block = following;
+        }
         var cellOffsets = new List<int>(cellCount);
         var distinctCellOffsets = new HashSet<int>();
         var childPages = new List<int>(isInterior ? cellCount + 1 : 0);
@@ -200,7 +216,7 @@ public sealed partial class SqliteDatabase : IDisposable
         for (var index = 0; index < cellCount; index++)
         {
             var relativeOffset = Read16(pointerArray + index * sizeof(ushort));
-            if (relativeOffset < firstCellOffset - pageStart || relativeOffset >= usablePageSize)
+            if (relativeOffset < contentStart || relativeOffset >= usablePageSize)
             {
                 throw new InvalidDataException($"Cell {index} on page {pageNumber} has an invalid offset.");
             }
@@ -224,7 +240,7 @@ public sealed partial class SqliteDatabase : IDisposable
             childPages.Add(ReadRequiredPageReference(headerOffset + 8));
         }
 
-        return new BtreePageHeader(pageType, cellOffsets, childPages);
+        return new BtreePageHeader(pageType, cellOffsets, childPages, freeblocks);
     }
 
     private IEnumerable<SqliteRow> ReadPage(int page, string? rowIdColumn = null, QueryTrace? trace = null)
@@ -411,7 +427,7 @@ public sealed partial class SqliteDatabase : IDisposable
         }
     }
 
-    private sealed record BtreePageHeader(byte PageType, IReadOnlyList<int> CellOffsets, IReadOnlyList<int> ChildPages);
+    private sealed record BtreePageHeader(byte PageType, IReadOnlyList<int> CellOffsets, IReadOnlyList<int> ChildPages, IReadOnlyList<HexRegion> Freeblocks);
 
     internal static string Unquote(string value) => value.Trim() switch
     {

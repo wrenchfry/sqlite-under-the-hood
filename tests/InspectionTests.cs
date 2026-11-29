@@ -59,6 +59,65 @@ public sealed class InspectionTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IgnoresIncompleteOrDamagedWalTailWithoutPublishingItsCommit(bool corrupt)
+    {
+        using var fixture = new DatabaseFixture("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE items(id INTEGER); INSERT INTO items VALUES(42);", keepOpen: true);
+        var snapshot = fixture.Path + ".snapshot";
+        File.Copy(fixture.Path, snapshot);
+        File.Copy(fixture.Path + "-wal", snapshot + "-wal");
+        var wal = File.ReadAllBytes(snapshot + "-wal");
+        if (corrupt) wal[^1] ^= 1;
+        else wal = wal[..^1];
+        File.WriteAllBytes(snapshot + "-wal", wal);
+        using var database = new SqliteDatabase(snapshot);
+        Assert.Empty(database.RunQuery("SELECT id FROM items").Rows);
+        Assert.Contains(database.Diagnose().Issues, issue => issue.Severity == "warning");
+    }
+
+    [Fact]
+    public void KeepsDamagedPageBytesAvailableForInspection()
+    {
+        using var fixture = new DatabaseFixture("CREATE TABLE items(id INTEGER); INSERT INTO items VALUES(1);");
+        int root;
+        int size;
+        using (var database = new SqliteDatabase(fixture.Path)) { root = database.GetTable("items").RootPage; size = database.PageSize; }
+        var data = File.ReadAllBytes(fixture.Path);
+        var start = (root - 1) * size;
+        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(start + 1), (ushort)(size - 4));
+        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(start + size - 4), (ushort)(size - 4));
+        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(start + size - 2), 4);
+        File.WriteAllBytes(fixture.Path, data);
+        using var damaged = new SqliteDatabase(fixture.Path);
+        var inspection = damaged.InspectPage(root);
+        Assert.NotNull(inspection.Diagnostic);
+        Assert.Equal(size * 2, inspection.HexPreview.Length);
+        Assert.Contains(damaged.Diagnose().Issues, issue => issue.PageNumber == root);
+    }
+
+    [Fact]
+    public void InspectsWithoutRowidTreesButRejectsMisleadingQueryResults()
+    {
+        using var fixture = new DatabaseFixture("CREATE TABLE items(a TEXT, b INTEGER, PRIMARY KEY(b,a)) WITHOUT ROWID; INSERT INTO items VALUES('value',42);");
+        using var database = new SqliteDatabase(fixture.Path);
+        Assert.Contains(database.GetTableTree("items"), node => node.PageType == "Leaf index B-tree");
+        Assert.Equal(["42", "value"], database.InspectPage(database.GetTable("items").RootPage).Cells.Single().Values);
+        Assert.Throws<NotSupportedException>(() => database.RunQuery("SELECT * FROM items"));
+    }
+
+    [Fact]
+    public void BoundsQueryOutputWithoutMaterializingAllMatchingRows()
+    {
+        using var fixture = new DatabaseFixture("CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT); INSERT INTO items(value) VALUES(hex(zeroblob(3000000)));");
+        using var database = new SqliteDatabase(fixture.Path);
+        var result = database.RunQuery("SELECT value FROM items");
+        Assert.True(result.Truncated);
+        Assert.Empty(result.Rows);
+        Assert.Equal("1", database.RunQuery("SELECT id FROM items").Rows.Single().Single());
+    }
+
+    [Theory]
     [InlineData(768)]
     [InlineData(1026)]
     [InlineData(32770)]

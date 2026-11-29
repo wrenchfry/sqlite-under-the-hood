@@ -23,7 +23,7 @@ public sealed class QueryTrace
 }
 public sealed record PageCell(int Index, int Offset, long? RowId, int? PayloadSize, IReadOnlyList<int> OverflowPages, int Length, IReadOnlyList<string> Values, int? ChildPage);
 public sealed record HexRegion(int Offset, int Length, string Label);
-public sealed record PageInspection(int PageNumber, string PageType, int CellCount, IReadOnlyList<int> ChildPages, IReadOnlyList<PageCell> Cells, string HexPreview, IReadOnlyList<HexRegion> Regions);
+public sealed record PageInspection(int PageNumber, string PageType, int CellCount, IReadOnlyList<int> ChildPages, IReadOnlyList<PageCell> Cells, string HexPreview, IReadOnlyList<HexRegion> Regions, string? Diagnostic = null);
 public sealed record PageTreeNode(int PageNumber, string PageType, int CellCount, IReadOnlyList<int> ChildPages);
 internal sealed record Schema(string Type, string Name, int RootPage, string Sql);
 

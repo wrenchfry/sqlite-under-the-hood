@@ -39,12 +39,19 @@ public sealed partial class SqliteDatabase
             return new QueryResult(["count(*)"], [[rows.Count().ToString(CultureInfo.InvariantCulture)]], false, trace);
         }
 
-        var materializedRows = rows.Take(maximumRows + 1).ToList();
-        var truncated = materializedRows.Count > maximumRows;
-        return new QueryResult(
-            columns,
-            materializedRows.Take(maximumRows).Select(row => (IReadOnlyList<string>)columns.Select(column => row.ValueFor(column, table.Columns)).ToList()).ToList(),
-            truncated, trace);
+        var resultRows = new List<IReadOnlyList<string>>();
+        var resultBytes = 0;
+        var truncated = false;
+        foreach (var row in rows)
+        {
+            if (resultRows.Count == maximumRows) { truncated = true; break; }
+            var values = columns.Select(column => row.ValueFor(column, table.Columns)).ToList();
+            var rowBytes = values.Sum(System.Text.Encoding.UTF8.GetByteCount);
+            if (rowBytes > 4 * 1024 * 1024 - resultBytes) { truncated = true; break; }
+            resultBytes += rowBytes;
+            resultRows.Add(values);
+        }
+        return new QueryResult(columns, resultRows, truncated, trace);
     }
 
 }

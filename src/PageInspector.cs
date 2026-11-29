@@ -5,7 +5,17 @@ public sealed partial class SqliteDatabase
     public PageInspection InspectPage(int pageNumber, int maximumPreviewBytes = 65536)
     {
         if (maximumPreviewBytes is < 1 or > 65536) throw new ArgumentOutOfRangeException(nameof(maximumPreviewBytes));
+        var pageStart = PageStart(pageNumber);
+        try { return InspectBtree(pageNumber, maximumPreviewBytes); }
+        catch (Exception error) when (error is InvalidDataException or NotSupportedException or OverflowException)
+        {
+            return new(pageNumber, "Damaged / raw page", 0, [], [],
+                Convert.ToHexString(bytes.AsSpan(pageStart, Math.Min(maximumPreviewBytes, PageSize))), [], error.Message);
+        }
+    }
 
+    private PageInspection InspectBtree(int pageNumber, int maximumPreviewBytes)
+    {
         var pageStart = PageStart(pageNumber);
         var headerOffset = pageNumber == 1 ? 100 : 0;
         if (bytes[pageStart + headerOffset] is not (0x02 or 0x05 or 0x0a or 0x0d))
@@ -21,6 +31,7 @@ public sealed partial class SqliteDatabase
         regions.Add(new(headerOffset, headerSize, "B-tree header"));
         regions.Add(new(headerOffset + headerSize, cells.Count * 2, "Cell pointer array"));
         regions.AddRange(cells.Select(cell => new HexRegion(cell.Offset, cell.Length, $"Cell {cell.Index + 1}")));
+        regions.AddRange(pageHeader.Freeblocks);
 
         return new PageInspection(
             pageNumber,

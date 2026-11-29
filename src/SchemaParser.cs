@@ -42,7 +42,7 @@ internal static class SchemaParser
         var definitions = TableDefinitions(sql).Select(SqlLexer.Tokenize).ToList();
         foreach (var tokens in definitions)
         {
-            if (tokens.Count < 4 || !tokens[1].Is("INTEGER")) continue;
+            if (tokens.Count < 4 || !tokens[1].Text.Equals("INTEGER", StringComparison.OrdinalIgnoreCase) || !Constraints.Any(tokens[2].Is)) continue;
             var primary = tokens.ToList().FindIndex(t => t.Is("PRIMARY"));
             if (primary > 0 && primary + 2 < tokens.Count && tokens[primary + 1].Is("KEY") && !tokens[primary + 2].Is("DESC")) return tokens[0].Text;
         }

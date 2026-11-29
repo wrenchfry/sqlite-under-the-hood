@@ -1,9 +1,10 @@
-using System.Text.RegularExpressions;
-
 namespace SqliteUnderTheHood;
 
 internal static class SchemaParser
 {
+    private static readonly string[] Constraints = ["PRIMARY", "NOT", "UNIQUE", "CHECK", "DEFAULT", "COLLATE", "REFERENCES", "GENERATED", "AS", "CONSTRAINT"];
+    private static readonly string[] TextTypes = ["CHAR", "CLOB", "TEXT"];
+    private static readonly string[] RealTypes = ["REAL", "FLOA", "DOUB"];
     internal static List<string> Columns(string sql)
     {
         return TableDefinitions(sql)
@@ -14,27 +15,45 @@ internal static class SchemaParser
             .ToList();
     }
 
+    internal static IReadOnlyList<ColumnDefinition> Metadata(string sql)
+    {
+        var columns = new List<ColumnDefinition>();
+        foreach (var part in TableDefinitions(sql))
+        {
+            var tokens = SqlLexer.Tokenize(part);
+            if (tokens[0].Kind == TokenKind.End || tokens[0].Kind == TokenKind.Word && IsTableConstraint(tokens[0].Text)) continue;
+            var type = string.Join(" ", tokens.Skip(1).TakeWhile(t => t.Kind != TokenKind.End && t.Text != "("
+                && !Constraints.Any(t.Is)).Select(t => t.Text)).ToUpperInvariant();
+            var affinity = type.Contains("INT", StringComparison.Ordinal) ? "INTEGER"
+                : TextTypes.Any(v => type.Contains(v, StringComparison.Ordinal)) ? "TEXT"
+                : type.Length == 0 || type.Contains("BLOB", StringComparison.Ordinal) ? "BLOB"
+                : RealTypes.Any(v => type.Contains(v, StringComparison.Ordinal)) ? "REAL" : "NUMERIC";
+            var collation = "BINARY";
+            for (var i = 1; i < tokens.Count - 1; i++)
+                if (tokens[i].Is("COLLATE")) collation = tokens[i + 1].Text;
+            columns.Add(new(tokens[0].Text, affinity, collation));
+        }
+        return columns;
+    }
+
     internal static string? RowIdColumn(string sql)
     {
-        if (sql.Contains("WITHOUT ROWID", StringComparison.OrdinalIgnoreCase))
+        if (SqlLexer.Tokenize(sql).Any(t => t.Is("WITHOUT"))) return null;
+        var definitions = TableDefinitions(sql).Select(SqlLexer.Tokenize).ToList();
+        foreach (var tokens in definitions)
         {
-            return null;
+            if (tokens.Count < 4 || !tokens[1].Is("INTEGER")) continue;
+            var primary = tokens.ToList().FindIndex(t => t.Is("PRIMARY"));
+            if (primary > 0 && primary + 2 < tokens.Count && tokens[primary + 1].Is("KEY") && !tokens[primary + 2].Is("DESC")) return tokens[0].Text;
         }
-
-        foreach (var definition in TableDefinitions(sql))
+        foreach (var tokens in definitions)
         {
-            if (TryReadIdentifier(definition, out var name, out var identifierLength)
-                && !IsTableConstraint(name)
-                && Regex.IsMatch(
-                    definition[identifierLength..],
-                    "^\\s+INTEGER\\s+PRIMARY\\s+KEY(?!\\s+DESC\\b)",
-                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-                    TimeSpan.FromMilliseconds(100)))
-            {
-                return name;
-            }
+            var primary = tokens.ToList().FindIndex(t => t.Is("PRIMARY"));
+            if (primary < 0 || primary + 4 >= tokens.Count || !tokens[primary + 1].Is("KEY") || tokens[primary + 2].Text != "(") continue;
+            var column = tokens[primary + 3].Text;
+            if (tokens[primary + 4].Text != ")") continue;
+            if (definitions.Any(t => t[0].Text.Equals(column, StringComparison.OrdinalIgnoreCase) && t.Count > 2 && t[1].Is("INTEGER") && (t[2].Kind == TokenKind.End || !t[2].Is("PRIMARY")))) return column;
         }
-
         return null;
     }
 

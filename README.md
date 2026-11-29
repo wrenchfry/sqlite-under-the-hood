@@ -1,22 +1,65 @@
 # SQLite Under the Hood
 
-A read-only SQLite file explorer built around a custom C# parser. It examines database headers, tables, records, B-tree pages, and overflow pages without using a SQLite library to read the database.
+A read-only, interactive SQLite storage explorer for students and curious developers. A custom C# reader connects SQL results to records, B-trees and bytes. SQLite is used as the reference engine in tests, not as the application's reader.
 
 ## Try the demo
 
-Open the [live demo](https://custom-database-manager.onrender.com/) and either download the sample database from the page or choose your own `.db`, `.sqlite`, or `.sqlite3` file (up to 10 MB).
+With the .NET 10 SDK:
 
-1. Choose a file and select **Open database**.
-2. Select a table from **Tables**. Its suggested query runs automatically.
-3. Edit the query if you like, then select **Run query**.
-4. Select **Storage pages**, then **Inspect page** to see how SQLite stores the table.
+```powershell
+dotnet run --project SqliteUnderTheHood.csproj -- --urls http://localhost:5087
+```
 
-The reader is read-only. Queries support selected columns, `count(*)`, and one equality filter; results are limited to 500 rows. This public demo has no login, so do not upload sensitive files.
+Open [localhost:5087](http://localhost:5087) and choose **Explore the sample**, or upload a `.db`, `.sqlite`, or `.sqlite3` snapshot. The bundled example contains 160 inventory rows, two indexes, overflow records and a freelist. A [hosted demo](https://custom-database-manager.onrender.com/) is also available; its version depends on the deployed revision.
 
-This is an educational explorer, not a complete SQLite client. It focuses on ordinary table B-trees; joins, sorting, grouping, write statements, virtual tables, and `WITHOUT ROWID` tables are not supported.
+1. Select a table and run a query; follow the numbered **Query traversal** links.
+2. Open **Storage pages** for a table or index and follow child/overflow links.
+3. Inspect a page's hex and ASCII bytes; select headers, pointers or cells to highlight their ranges. Jump to any page by number.
+4. Explore **Write-ahead log**, **Freelist**, **Diagnostics** and **Learn** for the remaining structures and exercises.
+
+Queries support selected columns, `*`, `count(*)`, quoted identifiers and one `=`, `==`, `!=`, `<>`, `IS NULL` or `IS NOT NULL` filter. Comparisons preserve NULL/storage-class behavior, column affinity and built-in BINARY, NOCASE and RTRIM collations. Results stop at 500 rows or 4 MiB of formatted values. The trace shows this reader's table scan, not SQLite's optimizer plan.
+
+Uploads accept up to 128 MiB per file; the local reader handles main files below 2 GiB using a 64-page cache. Use a SQLite backup or a matching database/WAL pair copied with writers stopped. An optional WAL is validated and overlaid through the last valid commit. A main file alone can omit committed WAL data. Public uploads have no login and expire after 30 minutes of inactivity; use a local instance for sensitive files.
+
+Table and index B-trees, including WITHOUT ROWID storage, can be inspected. SQL execution for WITHOUT ROWID/generated-column tables, joins, expressions, sorting, grouping, virtual tables and writes is outside the supported grammar. Diagnostics report structural evidence with page context and retain damaged pages as raw hex; they do not replace SQLite's `integrity_check`.
+
+## Command line
+
+```powershell
+dotnet run -- sample.db ".page 1"
+dotnet run -- sample.db ".tree inventory_category"
+dotnet run -- sample.db ".freelist"
+dotnet run -- sample.db ".wal"
+dotnet run -- sample.db ".check"
+dotnet run -- sample.db "SELECT name FROM inventory WHERE category = 'Fruit'"
+```
+
+An adjacent `sample.db-wal` is detected automatically. Inspection commands return JSON; `.check` exits nonzero for errors or an incomplete scan. `.dbinfo`, `.tables` and `.schema` remain available.
 
 ## Tests
 
 ```powershell
 dotnet test SqliteUnderTheHood.sln --configuration Release
 ```
+
+The suite creates real SQLite files, checks page sizes/encodings and overflow/index structures, mutates copies for corruption tests, and runs 882 query comparisons against SQLite 3.53.3 through the pinned test dependency. Floating-point-to-TEXT conversion can differ with older SQLite versions or FP_DIGITS settings; see [compatibility and architecture](docs/architecture.md).
+
+For web regression checks, install the test-only dependencies with `npm ci --prefix tests/web`, start the server at `http://127.0.0.1:5087`, then run `npm test --prefix tests/web`. Set `EXPLORER_URL` to use another local address. These checks run the actual JavaScript and DOM against the API; they do not check visual layout. CI runs .NET checks on Windows/Linux and the web checks on Linux.
+
+## Further reading
+
+- [Classroom lab](docs/classroom-lab.md): six experiments with predictions, byte ranges and query costs.
+- [Architecture and limits](docs/architecture.md): component boundaries, memory, snapshots and comparison semantics.
+- [Measured benchmarks](docs/benchmarks.md): workloads, environment, raw samples and tradeoffs.
+- [Contributing](CONTRIBUTING.md): reproducible fixtures and a review checklist.
+
+There is no usage telemetry or verified adoption count. Classroom feedback is welcome; usage claims should be supported by evidence.
+
+## Container
+
+```powershell
+docker build -t sqlite-under-the-hood .
+docker run --rm -p 8080:8080 sqlite-under-the-hood
+```
+
+The published application includes the sample and static assets. Uploaded database/WAL pairs are temporary files inside the container.

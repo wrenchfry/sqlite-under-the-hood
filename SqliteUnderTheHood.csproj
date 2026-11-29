@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Content Include="sample.db" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Remove="tests\**\*.cs" />
     <Content Remove="tests\**" />
     <EmbeddedResource Remove="tests\**" />

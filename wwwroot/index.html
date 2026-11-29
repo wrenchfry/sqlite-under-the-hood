@@ -25,8 +25,8 @@
           <p class="eyebrow">A closer look at SQLite files</p>
           <h1 id="page-title">See what’s inside your database.</h1>
           <p>
-            Open a SQLite file to inspect its tables, run a small read-only
-            query, or follow the pages that store its records.
+            Follow records from SQL to B-tree pages, inspect the bytes, and
+            explore how SQLite reuses space and commits transactions.
           </p>
         </div>
         <form id="upload-form" class="upload-card">
@@ -38,14 +38,17 @@
             accept=".db,.sqlite,.sqlite3"
             required
           />
+          <label for="wal-file">Matching WAL snapshot (optional)</label>
+          <input id="wal-file" name="wal" type="file" accept=".wal,-wal" />
           <button class="primary" type="submit">Open database</button>
-          <p class="field-note">.db, .sqlite, or .sqlite3 · up to 10 MB</p>
+          <button id="open-sample" type="button">Explore the sample</button>
+          <p class="field-note">Up to 128 MiB per file. Use a backup or copy both files with writers stopped.</p>
           <p class="privacy-note">
             Public demo: uploads are temporary. Don’t upload sensitive files.
           </p>
           <a
             class="sample-link"
-            href="https://github.com/wrenchfry/custom-database-manager/raw/refs/heads/master/sample.db"
+            href="sample.db"
             download
           >Download the sample database</a>
         </form>
@@ -63,6 +66,12 @@
           </div>
           <dl id="metadata" class="metadata"></dl>
         </section>
+        <p id="snapshot-note" class="tree-explainer"></p>
+        <form id="page-jump" class="page-jump">
+          <label for="page-number">Jump to page</label>
+          <input id="page-number" type="number" min="1" value="1" required />
+          <button type="submit">Inspect bytes</button>
+        </form>
 
         <div class="explorer-layout">
           <aside class="table-sidebar" aria-labelledby="tables-title">
@@ -72,6 +81,8 @@
             </div>
             <p class="muted">Choose a table to explore its rows or pages.</p>
             <div id="tables" class="table-list"></div>
+            <h3 class="index-heading">Indexes</h3>
+            <div id="indexes" class="table-list"></div>
           </aside>
 
           <section class="explorer-main" aria-label="Selected table">
@@ -93,6 +104,10 @@
                   data-view="tree"
                   aria-pressed="false"
                 >Storage pages</button>
+                <button type="button" class="view-button" data-view="wal" aria-pressed="false">Write-ahead log</button>
+                <button type="button" class="view-button" data-view="freelist" aria-pressed="false">Freelist</button>
+                <button type="button" class="view-button" data-view="diagnostics" aria-pressed="false">Diagnostics</button>
+                <button type="button" class="view-button" data-view="learn" aria-pressed="false">Learn</button>
               </div>
             </div>
 
@@ -101,7 +116,8 @@
                 <h3 id="query-title">Query rows</h3>
                 <p>
                   Try <code>SELECT *</code>, chosen columns,
-                  <code>count(*)</code>, or one equality filter.
+                  <code>count(*)</code>, one <code>=</code> / <code>!=</code> filter,
+                  or <code>IS NULL</code>. Quoted identifiers are supported.
                 </p>
               </div>
               <form id="query-form">
@@ -112,6 +128,22 @@
               <div id="query-output" class="output empty">
                 Choose a table to start.
               </div>
+              <div id="trace-output" class="trace-output"></div>
+            </section>
+            <section id="wal-view" class="view-panel" hidden aria-label="Write-ahead log"><h3>Commits in the write-ahead log</h3><p class="muted">Each frame stores a new version of one database page. A commit marker makes the preceding frames visible together.</p><div id="wal-output"></div></section>
+            <section id="freelist-view" class="view-panel" hidden aria-label="Freelist"><h3>Space waiting to be reused</h3><p class="muted">Trunk pages link the freelist together. Their entries identify free leaf pages; those pages can still contain old bytes.</p><div id="freelist-output"></div></section>
+            <section id="diagnostics-view" class="view-panel" hidden aria-label="Diagnostics"><h3>Structural diagnostics</h3><p class="muted">Checks page references, cycles, cell ranges, record decoding, overflow ownership and freelist counts. This bounded inspection does not replace SQLite’s integrity_check.</p><div id="diagnostics-output"></div></section>
+            <section id="learn-view" class="view-panel" hidden aria-label="Learning activities">
+              <h3>From a query to the bytes</h3>
+              <ol class="lessons">
+                <li><strong>Find the root.</strong> Select a table and open Storage pages. Interior pages route readers to children; leaf table pages contain rows. Inspect the root and follow a child link.</li>
+                <li><strong>Decode a page.</strong> Inspect page 1. Select Database header, B-tree header, or a cell to highlight its byte range. Offsets are relative to the page; the left column is hexadecimal.</li>
+                <li><strong>Compare a table with an index.</strong> Select an index. Its record stores indexed values and a row locator; interior index cells also carry records. Long records spill into overflow pages.</li>
+                <li><strong>Watch a scan.</strong> Run a filter and follow Query traversal. Compare rows examined with rows returned. This reader scans the table; SQLite’s optimizer can choose a different plan.</li>
+                <li><strong>Follow a commit.</strong> Upload a stable database/WAL pair. In Write-ahead log, find a commit marker and inspect a frame’s page. Page inspection shows the latest committed version, not the historical frame image.</li>
+                <li><strong>Observe reuse.</strong> In a disposable database, insert large values, delete them, then compare Freelist before and after VACUUM. Deleting rows does not necessarily shrink the file.</li>
+              </ol>
+              <p><a href="https://www.sqlite.org/fileformat.html">SQLite file format reference</a> · <a href="https://www.sqlite.org/datatype3.html">Type affinity and comparisons</a></p>
             </section>
 
             <section

@@ -2,7 +2,7 @@ using SqliteUnderTheHood;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 
-if (args.Length >= 2)
+if (args.Length >= 2 && !args[0].StartsWith("--", StringComparison.Ordinal))
 {
     try
     {
@@ -34,7 +34,8 @@ builder.Services.AddSession(options =>
 });
 builder.Services.AddSingleton<ExplorerStore>();
 builder.Services.AddHostedService<UploadCleanupService>();
-builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = ExplorerStore.MaximumUploadBytes + 64 * 1024);
+builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = ExplorerStore.MaximumUploadBytes * 2 + 64 * 1024);
+builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = ExplorerStore.MaximumUploadBytes * 2 + 64 * 1024);
 
 var app = builder.Build();
 app.UseExceptionHandler(exceptionApp => exceptionApp.Run(async context =>
@@ -45,13 +46,14 @@ app.UseExceptionHandler(exceptionApp => exceptionApp.Run(async context =>
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseSession();
+app.MapGet("/sample.db", () => Results.File(Path.Combine(app.Environment.ContentRootPath, "sample.db"), "application/vnd.sqlite3", "sample.db"));
 
-app.MapPost("/api/database", async ([FromForm] IFormFile file, HttpContext context, ExplorerStore store, CancellationToken cancellationToken) =>
+app.MapPost("/api/database", async ([FromForm] IFormFile file, [FromForm] IFormFile? wal, HttpContext context, ExplorerStore store, CancellationToken cancellationToken) =>
 {
     try
     {
         context.Session.SetString(ExplorerStore.SessionInitializedKey, "1");
-        return Results.Ok(await store.LoadAsync(context.Session.Id, file, cancellationToken));
+        return Results.Ok(await store.LoadAsync(context.Session.Id, file, cancellationToken, wal));
     }
     catch (ArgumentException exception)
     {
@@ -63,6 +65,13 @@ app.MapPost("/api/database", async ([FromForm] IFormFile file, HttpContext conte
     }
 }).DisableAntiforgery();
 
+app.MapPost("/api/database/sample", async (HttpContext context, ExplorerStore store, CancellationToken cancellationToken) =>
+{
+    context.Session.SetString(ExplorerStore.SessionInitializedKey, "1");
+    await using var source = File.OpenRead(Path.Combine(app.Environment.ContentRootPath, "sample.db"));
+    return Results.Ok(await store.LoadAsync(context.Session.Id, new FormFile(source, 0, source.Length, "file", "sample.db"), cancellationToken));
+});
+
 app.MapGet("/api/database", (HttpContext context, ExplorerStore store) =>
     Execute(() => store.Overview(context.Session.Id)));
 app.MapPost("/api/query", (QueryRequest request, HttpContext context, ExplorerStore store) =>
@@ -71,6 +80,9 @@ app.MapGet("/api/pages/{pageNumber:int}", (int pageNumber, HttpContext context, 
     Execute(() => store.InspectPage(context.Session.Id, pageNumber)));
 app.MapGet("/api/tables/{tableName}/tree", (string tableName, HttpContext context, ExplorerStore store) =>
     Execute(() => store.GetTableTree(context.Session.Id, tableName)));
+app.MapGet("/api/wal", (HttpContext context, ExplorerStore store) => Execute(() => store.InspectWal(context.Session.Id)));
+app.MapGet("/api/freelist", (HttpContext context, ExplorerStore store) => Execute(() => store.InspectFreelist(context.Session.Id)));
+app.MapGet("/api/diagnostics", (HttpContext context, ExplorerStore store) => Execute(() => store.Diagnose(context.Session.Id)));
 
 app.Run();
 
@@ -96,6 +108,10 @@ static IResult Execute<T>(Func<T> action)
     {
         return Results.BadRequest(new { error = exception.Message });
     }
+    catch (IOException)
+    {
+        return Results.BadRequest(new { error = "The snapshot could not be read. Close writers and export a consistent SQLite backup." });
+    }
 }
 static void RunInspector(string[] arguments)
 {
@@ -104,6 +120,23 @@ static void RunInspector(string[] arguments)
 
     switch (command)
     {
+        case ".wal":
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(database.Wal));
+            break;
+        case ".freelist":
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(database.InspectFreelist()));
+            break;
+        case ".check":
+            var report = database.Diagnose();
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(report));
+            if (!report.Complete || report.Issues.Any(i => i.Severity == "error")) Environment.ExitCode = 1;
+            break;
+        case var pageCommand when pageCommand.StartsWith(".page ", StringComparison.Ordinal):
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(database.InspectPage(int.Parse(pageCommand[6..], System.Globalization.CultureInfo.InvariantCulture))));
+            break;
+        case var treeCommand when treeCommand.StartsWith(".tree ", StringComparison.Ordinal):
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(database.GetTableTree(treeCommand[6..])));
+            break;
         case ".dbinfo":
             var overview = database.Overview();
             Console.WriteLine($"database page size: {overview.PageSize}\nnumber of tables: {overview.Tables.Count}");
@@ -127,7 +160,7 @@ static void RunInspector(string[] arguments)
 
             if (result.Truncated)
             {
-                Console.Error.WriteLine("Results were limited to 500 rows.");
+                Console.Error.WriteLine("Results were limited to 500 rows or 4 MiB of values. Select fewer columns or narrow the filter.");
             }
 
             break;

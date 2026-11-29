@@ -399,6 +399,7 @@ input[type="file"]::file-selector-button {
 
 .view-switch {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 0.2rem;
   padding: 0.2rem;
   border: 1px solid var(--line);
@@ -594,7 +595,7 @@ tr:last-child td {
 }
 
 .page-dialog {
-  width: min(620px, calc(100% - 2rem));
+  width: min(920px, calc(100% - 2rem));
   max-height: min(85vh, 760px);
   padding: 1.25rem;
   overflow: auto;
@@ -701,6 +702,33 @@ footer {
   font-size: 0.82rem;
   text-align: center;
 }
+
+.page-jump, .page-navigation, .hex-controls, .hex-legend { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin: .75rem 0; }
+.page-jump input { width: 7rem; padding: .5rem; border: 1px solid var(--line-strong); border-radius: .35rem; font: inherit; }
+.index-heading, .trace-output h3 { margin-top: 1.5rem; font-size: 1rem; }
+.page-link { padding: .2rem .45rem; min-height: 1.8rem; font-size: .78rem; }
+.hex-grid { overflow-x: auto; background: var(--surface-subtle); border: 1px solid var(--line); border-radius: .4rem; padding: .7rem; }
+.hex-row { display: flex; gap: 1rem; white-space: pre; font: .78rem/1.9 Consolas, monospace; }
+.hex-address { color: var(--muted); }
+.hex-values { display: inline-block; min-width: 48ch; }
+.hex-ascii { color: var(--muted); }
+.hex-byte.header { background: #d2e9df; }
+.hex-byte.pointers { background: #f5e3b1; }
+.hex-byte.cell { background: #dce5f6; }
+.hex-byte.selected { background: #1c5944; color: white; outline: 1px solid #1c5944; }
+.hex-controls { justify-content: space-between; font-size: .8rem; }
+#hex-selection { font-size: .85rem; color: var(--accent); }
+.trace-steps { display: flex; overflow-x: auto; gap: .8rem; list-style: none; padding: .2rem 0 .8rem; }
+.trace-steps li { display: grid; gap: .3rem; min-width: 10rem; padding: .7rem; border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: .3rem; }
+.trace-steps span, .trace-steps small { font-size: .75rem; color: var(--muted); }
+.wal-timeline { list-style: none; padding: 0 0 0 1rem; border-left: 2px solid var(--line-strong); }
+.wal-timeline li { margin: .5rem 0; padding: .6rem; background: var(--surface-subtle); font-size: .85rem; }
+.wal-timeline .commit { border-left: 4px solid var(--accent); background: var(--accent-soft); }
+.wal-timeline span { display: block; color: var(--muted); }
+.lessons { padding-left: 1.4rem; }
+.lessons li { padding: .5rem 0; }
+details { margin: .7rem 0; }
+summary { cursor: pointer; font-weight: 650; }
 
 @media (max-width: 900px) {
   .intro {

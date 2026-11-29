@@ -41,6 +41,7 @@ function clickView(view) { document.querySelector(`[data-view="${view}"]`).click
   document.querySelector('#open-sample').click();
   await until(() => document.querySelector('#query-output table'), 'sample query');
   assert.equal(document.querySelector('#workspace').hidden, false);
+  assert.equal(document.querySelector('#intro').hidden, true);
   assert.ok(document.querySelectorAll('#indexes button').length >= 2);
   assert.match(document.querySelector('#trace-output').textContent, /rows examined/);
 
@@ -73,7 +74,7 @@ function clickView(view) { document.querySelector(`[data-view="${view}"]`).click
   document.querySelector('#sql').value = 'DELETE FROM inventory';
   document.querySelector('#query-form').dispatchEvent(new window.Event('submit', { cancelable: true }));
   await until(() => document.querySelector('#status').classList.contains('error'), 'invalid query');
-  assert.match(document.querySelector('#query-output').textContent, /SELECT/);
+  assert.match(document.querySelector('#query-error').textContent, /SELECT/);
   assert.equal(failures.length, 0);
   console.log('Web smoke checks passed: sample, rows, trace, table/index trees, hex selection/paging, freelist, WAL, diagnostics, lessons and query errors.');
   window.close();

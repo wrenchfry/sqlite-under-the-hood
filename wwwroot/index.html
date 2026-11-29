@@ -1,193 +1,137 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta
-      name="description"
-      content="Explore SQLite tables and pages with a read-only C# file parser."
-    />
-    <title>SQLite Under the Hood</title>
-    <link rel="stylesheet" href="style.css" />
-  </head>
-  <body>
-    <header class="site-header">
-      <a class="brand" href="/" aria-label="SQLite Under the Hood home">
-        <span class="brand-mark" aria-hidden="true">S</span>
-        <strong>Under the Hood</strong>
-      </a>
-      <span class="read-only-badge">Read-only explorer</span>
-    </header>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="A read-only SQLite inspector. Explore rows, B-trees, page bytes, free space and committed WAL snapshots." />
+  <title>SQLite Under the Hood</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to explorer</a>
+  <header class="site-header">
+    <a class="brand" href="/" aria-label="SQLite Under the Hood home">
+      <svg class="brand-mark" width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><path d="M15 10v6M6 21v-5h18v5" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="10" y="2" width="10" height="8" rx="1" fill="currentColor"/><rect x="2" y="21" width="9" height="7" rx="1" fill="currentColor"/><rect x="19" y="21" width="9" height="7" rx="1" fill="currentColor"/></svg>
+      <span><strong>SQLite</strong> <span class="brand-subtitle">Under the Hood</span></span>
+    </a>
+    <div class="header-actions"><span class="read-only-badge">Read-only</span><button type="button" data-open-database>Open database<span aria-hidden="true">…</span></button></div>
+  </header>
+  <main id="main-content" tabindex="-1">
+    <section id="intro" class="intro" aria-labelledby="page-title">
+      <div class="intro-copy">
+        <p class="overline">SQLite file inspector</p>
+        <h1 id="page-title">From a row to the bytes<br class="desktop-break" /> that store it.</h1>
+        <p>Open a database, follow its B-tree, and inspect the page underneath. A small SQL reader makes each step visible.</p>
+        <div class="start-actions"><button class="primary" id="open-sample" type="button">Explore the sample</button><button type="button" data-open-database>Open your database<span aria-hidden="true">…</span></button></div>
+        <p class="field-note">The sample has 160 rows, two indexes and free pages to explore.</p>
+        <p class="privacy-note">Files are uploaded to this server. Use the sample or non-sensitive data.</p>
+      </div>
+      <div class="orientation" aria-label="How to explore">
+        <p class="overline">Follow the storage</p>
+        <ol>
+          <li><span class="step-number">1</span><div><strong>Start with a table</strong><p>Read its rows and column definitions.</p></div><code>inventory</code></li>
+          <li><span class="step-number">2</span><div><strong>Follow the B-tree</strong><p>Find the root and its child pages.</p></div><code>Page 2 → 14</code></li>
+          <li><span class="step-number">3</span><div><strong>Inspect the bytes</strong><p>Connect a decoded cell to its hex range.</p></div><code>0D 00 00 …</code></li>
+        </ol>
+        <a href="sample.db" download>Download the sample database</a>
+      </div>
+    </section>
 
-    <main>
-      <section class="intro" aria-labelledby="page-title">
-        <div class="intro-copy">
-          <p class="eyebrow">A closer look at SQLite files</p>
-          <h1 id="page-title">See what’s inside your database.</h1>
-          <p>
-            Follow records from SQL to B-tree pages, inspect the bytes, and
-            explore how SQLite reuses space and commits transactions.
-          </p>
-        </div>
-        <form id="upload-form" class="upload-card">
-          <label for="database-file">Choose a database file</label>
-          <input
-            id="database-file"
-            name="file"
-            type="file"
-            accept=".db,.sqlite,.sqlite3"
-            required
-          />
-          <label for="wal-file">Matching WAL snapshot (optional)</label>
-          <input id="wal-file" name="wal" type="file" accept=".wal,-wal" />
-          <button class="primary" type="submit">Open database</button>
-          <button id="open-sample" type="button">Explore the sample</button>
-          <p class="field-note">Up to 128 MiB per file. Use a backup or copy both files with writers stopped.</p>
-          <p class="privacy-note">
-            Public demo: uploads are temporary. Don’t upload sensitive files.
-          </p>
-          <a
-            class="sample-link"
-            href="sample.db"
-            download
-          >Download the sample database</a>
-        </form>
+    <p id="status" class="status" role="status" aria-live="polite">Ready. Open a database or try the sample.</p>
+
+    <section id="workspace" hidden aria-label="Database explorer">
+      <section class="database-summary" aria-labelledby="summary-title">
+        <div class="summary-file"><span class="overline">Read-only snapshot</span><h1 id="summary-title"><span id="file-name">—</span></h1></div>
+        <dl id="metadata" class="metadata"></dl>
       </section>
+      <details class="snapshot-details"><summary id="snapshot-summary">Snapshot consistency</summary><p id="snapshot-note"></p></details>
+      <nav class="database-nav" aria-label="Database tools">
+        <button type="button" id="explore-nav" class="active" aria-pressed="true">Explore</button>
+        <button type="button" data-view="wal" aria-pressed="false">Write-ahead log</button>
+        <button type="button" data-view="freelist" aria-pressed="false">Free pages</button>
+        <button type="button" data-view="diagnostics" aria-pressed="false">Diagnostics</button>
+        <button type="button" data-view="learn" aria-pressed="false">Learning guide</button>
+      </nav>
 
-      <p id="status" class="status" role="status" aria-live="polite">
-        Choose a database file to get started.
-      </p>
-
-      <section id="workspace" hidden aria-label="Database explorer">
-        <section class="database-summary" aria-labelledby="summary-title">
-          <div class="summary-file">
-            <p class="eyebrow">OPEN DATABASE</p>
-            <h2 id="summary-title"><span id="file-name">—</span></h2>
-          </div>
-          <dl id="metadata" class="metadata"></dl>
-        </section>
-        <p id="snapshot-note" class="tree-explainer"></p>
-        <form id="page-jump" class="page-jump">
-          <label for="page-number">Jump to page</label>
-          <input id="page-number" type="number" min="1" value="1" required />
-          <button type="submit">Inspect bytes</button>
-        </form>
-
-        <div class="explorer-layout">
-          <aside class="table-sidebar" aria-labelledby="tables-title">
-            <div class="section-heading">
-              <h2 id="tables-title">Tables</h2>
-              <span id="table-count" class="count-badge">0</span>
-            </div>
-            <p class="muted">Choose a table to explore its rows or pages.</p>
+      <div id="object-workspace" class="explorer-layout">
+        <aside class="table-sidebar" aria-labelledby="objects-title">
+          <details id="objects-disclosure" open>
+            <summary id="objects-title">Tables &amp; indexes <span id="object-selection-label"></span></summary>
+            <label class="sr-only" for="object-filter">Find a table or index</label>
+            <input id="object-filter" type="search" placeholder="Find a table or index" autocomplete="off" />
+            <div class="section-heading"><h2>Tables</h2><span id="table-count" class="count-badge">0</span></div>
             <div id="tables" class="table-list"></div>
-            <h3 class="index-heading">Indexes</h3>
+            <div class="section-heading index-heading"><h2>Indexes</h2><span id="index-count" class="count-badge">0</span></div>
             <div id="indexes" class="table-list"></div>
-          </aside>
+            <p id="no-objects" class="muted" hidden>No matching tables or indexes.</p>
+          </details>
+          <form id="page-jump" class="page-jump"><label for="page-number">Inspect a page by number</label><div><input id="page-number" type="number" min="1" value="1" required /><button type="submit">Go</button></div></form>
+        </aside>
+        <section class="explorer-main" aria-label="Selected object">
+          <div class="table-toolbar">
+            <div><span id="selection-kind" class="overline">Table</span><h2 id="selected-table">Choose a table</h2><p id="object-description" class="muted"></p></div>
+            <button id="inspect-root" type="button" disabled>Inspect root page</button>
+          </div>
+          <div class="view-switch" role="tablist" aria-label="Selected object views">
+            <button id="query-tab" type="button" class="view-button active" role="tab" aria-controls="query-view" data-view="query" aria-selected="true" tabindex="0">Rows &amp; SQL</button>
+            <button id="tree-tab" type="button" class="view-button" role="tab" aria-controls="tree-view" data-view="tree" aria-selected="false" tabindex="-1">B-tree</button>
+            <button id="schema-tab" type="button" class="view-button" role="tab" aria-controls="schema-view" data-view="schema" aria-selected="false" tabindex="-1">Schema</button>
+          </div>
+          <section id="query-view" class="view-panel" role="tabpanel" aria-labelledby="query-tab" tabindex="0">
+            <form id="query-form">
+              <div class="query-heading"><label for="sql">SQL query</label><details class="query-help"><summary>Supported SQL</summary><p>SELECT columns, *, or count(*), with one =, !=, IS NULL or IS NOT NULL filter. Quoted names are supported. No joins or sorting.</p><p>This reader scans the table; it does not use secondary indexes to execute queries.</p></details></div>
+              <textarea id="sql" spellcheck="false" rows="2" disabled></textarea>
+              <div class="query-actions"><button class="primary" type="submit" disabled>Run query</button><span class="keyboard-hint">Ctrl / ⌘ + Enter</span><div class="query-presets"><button type="button" data-preset="rows" disabled>All rows</button><button type="button" data-preset="count" disabled>Count rows</button></div></div>
+            </form>
+            <div id="query-error" class="inline-error" role="alert" hidden></div>
+            <div id="query-output" class="output empty">Choose a table to read its rows.</div>
+            <details id="trace-disclosure" class="trace-disclosure"><summary>How this query traversed the file <span id="trace-summary"></span></summary><div id="trace-output" class="trace-output"></div></details>
+          </section>
+          <section id="tree-view" class="view-panel" role="tabpanel" aria-labelledby="tree-tab" tabindex="0" hidden>
+            <div class="panel-intro"><h3>Pages in this B-tree</h3><p>Start at the root. Indentation shows depth; child links open the page inspector.</p></div>
+            <div id="tree-output" class="tree-output empty">Choose a table or index.</div>
+          </section>
+          <section id="schema-view" class="view-panel" role="tabpanel" aria-labelledby="schema-tab" tabindex="0" hidden><div id="schema-output"></div></section>
+        </section>
+      </div>
 
-          <section class="explorer-main" aria-label="Selected table">
-            <div class="table-toolbar">
-              <div>
-                <p class="eyebrow">SELECTED TABLE</p>
-                <h2 id="selected-table">Choose a table</h2>
-              </div>
-              <div class="view-switch" aria-label="Explore table">
-                <button
-                  type="button"
-                  class="view-button active"
-                  data-view="query"
-                  aria-pressed="true"
-                >Rows &amp; query</button>
-                <button
-                  type="button"
-                  class="view-button"
-                  data-view="tree"
-                  aria-pressed="false"
-                >Storage pages</button>
-                <button type="button" class="view-button" data-view="wal" aria-pressed="false">Write-ahead log</button>
-                <button type="button" class="view-button" data-view="freelist" aria-pressed="false">Freelist</button>
-                <button type="button" class="view-button" data-view="diagnostics" aria-pressed="false">Diagnostics</button>
-                <button type="button" class="view-button" data-view="learn" aria-pressed="false">Learn</button>
-              </div>
-            </div>
-
-            <section id="query-view" class="view-panel" aria-labelledby="query-title">
-              <div class="panel-intro">
-                <h3 id="query-title">Query rows</h3>
-                <p>
-                  Try <code>SELECT *</code>, chosen columns,
-                  <code>count(*)</code>, one <code>=</code> / <code>!=</code> filter,
-                  or <code>IS NULL</code>. Quoted identifiers are supported.
-                </p>
-              </div>
-              <form id="query-form">
-                <label class="sr-only" for="sql">Read-only SQL query</label>
-                <textarea id="sql" spellcheck="false" disabled></textarea>
-                <button class="primary" type="submit" disabled>Run query</button>
-              </form>
-              <div id="query-output" class="output empty">
-                Choose a table to start.
-              </div>
-              <div id="trace-output" class="trace-output"></div>
-            </section>
-            <section id="wal-view" class="view-panel" hidden aria-label="Write-ahead log"><h3>Commits in the write-ahead log</h3><p class="muted">Each frame stores a new version of one database page. A commit marker makes the preceding frames visible together.</p><div id="wal-output"></div></section>
-            <section id="freelist-view" class="view-panel" hidden aria-label="Freelist"><h3>Space waiting to be reused</h3><p class="muted">Trunk pages link the freelist together. Their entries identify free leaf pages; those pages can still contain old bytes.</p><div id="freelist-output"></div></section>
-            <section id="diagnostics-view" class="view-panel" hidden aria-label="Diagnostics"><h3>Structural diagnostics</h3><p class="muted">Checks page references, cycles, cell ranges, record decoding, overflow ownership and freelist counts. This bounded inspection does not replace SQLite’s integrity_check.</p><div id="diagnostics-output"></div></section>
-            <section id="learn-view" class="view-panel" hidden aria-label="Learning activities">
-              <h3>From a query to the bytes</h3>
+      <section id="wal-view" class="view-panel database-panel" aria-labelledby="wal-title" hidden><div class="panel-intro"><span class="overline">Database storage</span><h2 id="wal-title">Write-ahead log</h2><p>Each frame is a version of a page. A commit marker makes its transaction visible.</p></div><div id="wal-output"></div></section>
+      <section id="freelist-view" class="view-panel database-panel" aria-labelledby="freelist-title" hidden><div class="panel-intro"><span class="overline">Database storage</span><h2 id="freelist-title">Free pages</h2><p>The freelist holds pages SQLite can reuse. Trunk pages link the list and point to free leaf pages. Old bytes may remain.</p></div><div id="freelist-output"></div></section>
+      <section id="diagnostics-view" class="view-panel database-panel" aria-labelledby="diagnostics-title" hidden><div class="panel-intro"><span class="overline">Database storage</span><h2 id="diagnostics-title">Structural diagnostics</h2><p>Checks references, cycles, cell ranges, records, overflow ownership and freelist counts. This does not replace SQLite’s integrity_check.</p></div><div id="diagnostics-output"></div></section>
+      <section id="learn-view" class="view-panel database-panel" aria-labelledby="learn-title" hidden><div class="panel-intro"><span class="overline">Learning guide</span><h2 id="learn-title">Read the structure, then test your prediction.</h2><p>Use the bundled sample for the first three steps. The full <a href="https://github.com/wrenchfry/sqlite-under-the-hood/blob/master/docs/classroom-lab.md">classroom lab</a> includes SQL for the remaining experiments.</p></div>
+        <div class="lesson-actions"><button type="button" data-learn-action="tree">Explore the selected B-tree</button><button type="button" data-learn-action="header">Inspect the database header</button></div>
               <ol class="lessons">
-                <li><strong>Find the root.</strong> Select a table and open Storage pages. Interior pages route readers to children; leaf table pages contain rows. Inspect the root and follow a child link.</li>
+                <li><strong>Find the root.</strong> Select a table and open B-tree. Interior pages route readers to children; leaf table pages contain rows. Inspect the root and follow a child link.</li>
                 <li><strong>Decode a page.</strong> Inspect page 1. Select Database header, B-tree header, or a cell to highlight its byte range. Offsets are relative to the page; the left column is hexadecimal.</li>
                 <li><strong>Compare a table with an index.</strong> Select an index. Its record stores indexed values and a row locator; interior index cells also carry records. Long records spill into overflow pages.</li>
-                <li><strong>Watch a scan.</strong> Run a filter and follow Query traversal. Compare rows examined with rows returned. This reader scans the table; SQLite’s optimizer can choose a different plan.</li>
+                <li><strong>Watch a scan.</strong> Run a filter and expand How this query traversed the file. Compare rows examined with rows returned. This reader scans the table; SQLite’s optimizer can choose a different plan.</li>
                 <li><strong>Follow a commit.</strong> Upload a stable database/WAL pair. In Write-ahead log, find a commit marker and inspect a frame’s page. Page inspection shows the latest committed version, not the historical frame image.</li>
-                <li><strong>Observe reuse.</strong> In a disposable database, insert large values, delete them, then compare Freelist before and after VACUUM. Deleting rows does not necessarily shrink the file.</li>
+                <li><strong>Observe reuse.</strong> In a disposable database, insert large values, delete them, then compare Free pages before and after VACUUM. Deleting rows does not necessarily shrink the file.</li>
               </ol>
               <p><a href="https://www.sqlite.org/fileformat.html">SQLite file format reference</a> · <a href="https://www.sqlite.org/datatype3.html">Type affinity and comparisons</a></p>
-            </section>
 
-            <section
-              id="tree-view"
-              class="view-panel"
-              aria-labelledby="tree-title"
-              hidden
-            >
-              <div class="panel-intro">
-                <h3 id="tree-title">How the table is stored</h3>
-                <p>
-                  Each card is a page in the table’s B-tree. Child-page links
-                  show how SQLite connects the pages.
-                </p>
-              </div>
-              <div id="tree-output" class="tree-output empty">
-                Choose a table to inspect its storage pages.
-              </div>
-            </section>
-          </section>
-        </div>
       </section>
-    </main>
+    </section>
+  </main>
 
-    <dialog id="page-dialog" class="page-dialog" aria-labelledby="page-dialog-title">
-      <div class="dialog-heading">
-        <div>
-          <p class="eyebrow">STORAGE PAGE</p>
-          <h2 id="page-dialog-title">Page details</h2>
-        </div>
-        <button
-          id="close-page-dialog"
-          class="icon-button"
-          type="button"
-          aria-label="Close page details"
-        >×</button>
-      </div>
-      <div id="page-output" class="page-output"></div>
-    </dialog>
+  <dialog id="database-dialog" class="database-dialog" aria-labelledby="database-dialog-title">
+    <div class="dialog-heading"><h2 id="database-dialog-title">Open a database</h2><button class="icon-button" type="button" data-close-database aria-label="Close database chooser">×</button></div>
+    <form id="upload-form">
+      <label for="database-file">Database file</label><input id="database-file" name="file" type="file" accept=".db,.sqlite,.sqlite3" required />
+      <p class="field-note">.db, .sqlite or .sqlite3 · up to 128 MiB</p>
+      <details class="wal-upload"><summary>Add a matching WAL file</summary><p>For a WAL snapshot, copy both files with writers stopped. A main file alone can omit committed data.</p><label for="wal-file">WAL file (optional)</label><input id="wal-file" name="wal" type="file" /><p class="field-note">The matching -wal file · up to 128 MiB</p></details>
+      <p class="privacy-note">This is a public server. Upload only non-sensitive snapshots. Files expire after 30 minutes of inactivity.</p>
+      <div id="upload-error" class="inline-error" role="alert" hidden></div>
+      <div class="dialog-actions"><button type="button" data-close-database>Cancel</button><button class="primary" type="submit">Open database</button></div>
+    </form>
+  </dialog>
 
-    <footer>
-      Files are read without modification and removed after 30 minutes of
-      inactivity.
-    </footer>
-    <script src="app.js"></script>
-  </body>
+  <dialog id="page-dialog" class="page-dialog" aria-labelledby="page-dialog-title">
+    <div class="dialog-heading"><div><span class="overline">Page inspector</span><h2 id="page-dialog-title">Page details</h2></div><button id="close-page-dialog" class="icon-button" type="button" aria-label="Close page details">×</button></div>
+    <div id="page-output" class="page-output"></div>
+  </dialog>
+  <dialog id="value-dialog" class="value-dialog" aria-labelledby="value-title"><div class="dialog-heading"><h2 id="value-title">Cell value</h2><button id="close-value" class="icon-button" type="button" aria-label="Close cell value">×</button></div><pre id="full-value" tabindex="0"></pre><p id="value-note" class="muted"></p><button id="copy-value" type="button">Copy value</button></dialog>
+  <footer><span>SQLite Under the Hood · Read-only file inspection</span><a href="https://github.com/wrenchfry/sqlite-under-the-hood">Source &amp; documentation</a></footer>
+  <script src="app.js"></script>
+</body>
 </html>

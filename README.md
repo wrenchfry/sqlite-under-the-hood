@@ -13,9 +13,9 @@ dotnet run --project SqliteUnderTheHood.csproj -- --urls http://localhost:5087
 Open [localhost:5087](http://localhost:5087) and choose **Explore the sample**, or upload a `.db`, `.sqlite`, or `.sqlite3` snapshot. The bundled example contains 160 inventory rows, two indexes, overflow records and a freelist. A [hosted demo](https://custom-database-manager.onrender.com/) is also available; its version depends on the deployed revision.
 
 1. Select a table and run a query; follow the numbered **Query traversal** links.
-2. Open **Storage pages** for a table or index and follow child/overflow links.
+2. Open **B-tree** for a table or index and follow child/overflow links. Use **Schema** to see column affinity, collation and the stored definition.
 3. Inspect a page's hex and ASCII bytes; select headers, pointers or cells to highlight their ranges. Jump to any page by number.
-4. Explore **Write-ahead log**, **Freelist**, **Diagnostics** and **Learn** for the remaining structures and exercises.
+4. Explore **Write-ahead log**, **Free pages**, **Diagnostics** and **Learning guide** for the remaining structures and exercises.
 
 Queries support selected columns, `*`, `count(*)`, quoted identifiers and one `=`, `==`, `!=`, `<>`, `IS NULL` or `IS NOT NULL` filter. Comparisons preserve NULL/storage-class behavior, column affinity and built-in BINARY, NOCASE and RTRIM collations. Results stop at 500 rows or 4 MiB of formatted values. The trace shows this reader's table scan, not SQLite's optimizer plan.
 
@@ -44,12 +44,15 @@ dotnet test SqliteUnderTheHood.sln --configuration Release
 
 The suite creates real SQLite files, checks page sizes/encodings and overflow/index structures, mutates copies for corruption tests, and runs 882 query comparisons against SQLite 3.53.3 through the pinned test dependency. Floating-point-to-TEXT conversion can differ with older SQLite versions or FP_DIGITS settings; see [compatibility and architecture](docs/architecture.md).
 
-For web regression checks, install the test-only dependencies with `npm ci --prefix tests/web`, start the server at `http://127.0.0.1:5087`, then run `npm test --prefix tests/web`. Set `EXPLORER_URL` to use another local address. These checks run the actual JavaScript and DOM against the API; they do not check visual layout. CI runs .NET checks on Windows/Linux and the web checks on Linux.
+For web regression checks, install the test-only dependencies with `npm ci --prefix tests/web`, start the server at `http://127.0.0.1:5087`, then run `npm test --prefix tests/web`. Run `npm run test:browser --prefix tests/web` for Chrome desktop/mobile, keyboard, dialog, recovery and automated WCAG checks. Chrome must be installed; set `CHROME_PATH` for a custom executable. Set `EXPLORER_URL` to check another address. Screenshots and accessibility reports are generated under `tests/web/artifacts/`. These checks supplement visual review and do not constitute an accessibility certification. CI runs .NET checks on Windows/Linux and both web checks on Linux.
+
+Use `npm run format:check --prefix tests/web` to check the static UI and browser-test formatting. The browser, accessibility and formatting packages are test-only; the deployed application still serves plain HTML, CSS and JavaScript.
 
 ## Further reading
 
 - [Classroom lab](docs/classroom-lab.md): six experiments with predictions, byte ranges and query costs.
 - [Architecture and limits](docs/architecture.md): component boundaries, memory, snapshots and comparison semantics.
+- [Interface review](docs/design-review.md): book references, comparable database tools, design decisions and remaining usability research.
 - [Measured benchmarks](docs/benchmarks.md): workloads, environment, raw samples and tradeoffs.
 - [Contributing](CONTRIBUTING.md): reproducible fixtures and a review checklist.
 

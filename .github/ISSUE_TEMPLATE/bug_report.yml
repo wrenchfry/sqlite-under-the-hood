@@ -1,0 +1,22 @@
+name: Incorrect inspection or query result
+description: Report a reproducible storage or query discrepancy.
+body:
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: Provide SQL that creates a small disposable fixture, then the query or page inspection that fails. Do not attach private database files.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and observed behavior
+      description: Include the SQLite reference result, version, explorer error, and page number when available.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Explorer revision, operating system, browser and .NET version.

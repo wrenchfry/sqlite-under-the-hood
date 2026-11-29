@@ -1,0 +1,6 @@
+{
+  "name": "sqlite-explorer-web-tests",
+  "private": true,
+  "scripts": { "test": "node smoke.cjs" },
+  "devDependencies": { "jsdom": "27.0.1" }
+}

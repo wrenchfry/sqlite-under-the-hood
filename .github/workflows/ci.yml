@@ -1,0 +1,39 @@
+name: build-and-test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet test SqliteUnderTheHood.sln --configuration Release
+      - run: dotnet publish SqliteUnderTheHood.csproj --configuration Release --no-restore --output publish
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: dotnet build SqliteUnderTheHood.csproj --configuration Release
+      - run: npm ci --prefix tests/web --ignore-scripts
+      - shell: bash
+        run: |
+          dotnet bin/Release/net10.0/SqliteUnderTheHood.dll --urls http://127.0.0.1:5087 &
+          explorer_pid=$!
+          trap 'kill "$explorer_pid"' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:5087/ > /dev/null; then break; fi
+            sleep 1
+          done
+          npm test --prefix tests/web

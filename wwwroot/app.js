@@ -25,6 +25,7 @@ let indexes = [];
 let selectedIndex = null;
 let pageCount = 0;
 let currentPage = null;
+let currentRowContext = null;
 let hexOffset = 0;
 let overviewVersion = 0;
 let pageSize = 0;
@@ -34,6 +35,7 @@ let querySequence = 0;
 let pageSequence = 0;
 let pageHistory = [];
 let lastObjectView = "query";
+let walkthroughStep = "ready";
 const objectViews = ["query", "tree", "schema"];
 const databaseDialog = document.querySelector("#database-dialog");
 const valueDialog = document.querySelector("#value-dialog");
@@ -92,6 +94,104 @@ function setEmptyOutput(element, message) {
   element.classList.add("empty");
 }
 
+function renderWalkthrough() {
+  const panel = document.querySelector("#walkthrough");
+  panel.hidden = !selectedTable?.supportsQueries;
+  if (panel.hidden) return;
+  const trace = currentResult?.trace;
+  const examined = trace
+    ? ` The reader examined ${trace.rowsExamined.toLocaleString()} rows across ${trace.pagesVisited.toLocaleString()} B-tree pages.`
+    : "";
+  const copy = {
+    ready: [
+      "Follow a row to its bytes",
+      "Count the rows, read a stored record, then inspect the bytes that hold it. A page is a fixed-size block in the database file.",
+      "Start walkthrough",
+    ],
+    counting: [
+      "1. Count the rows",
+      "Reading the table's pages to compute a count…",
+      "Counting…",
+    ],
+    counted: [
+      "1. Read the count",
+      `The answer is ${currentResult?.rows[0]?.[0] ?? "0"}.${examined} This answer is computed; individual rows have records you can inspect.`,
+      "Show stored rows",
+    ],
+    reading: [
+      "2. Find a stored row",
+      "Decoding the table's records and keeping each row's page and cell location…",
+      "Reading…",
+    ],
+    rows: [
+      "2. Follow a stored row",
+      `${currentResult?.rows.length.toLocaleString() ?? "0"} result rows are shown. The Stored at column links each row to its page and cell. A cell is the part of a leaf page that holds a row's record.`,
+      "Inspect first row",
+    ],
+    empty: [
+      "This table has no rows",
+      `There is no stored record to follow.${examined} You can still inspect its root page to see an empty B-tree.`,
+      "Inspect root page",
+    ],
+    unavailable: [
+      "Inspect the table's pages",
+      "This result has no stored-row locations. You can inspect the root page or run another row query.",
+      "Inspect root page",
+    ],
+    done: [
+      "3. Read the record bytes",
+      "You followed a result to its page and highlighted its cell. The inspector also shows decoded values and any overflow pages that hold the rest of a large record.",
+      "Repeat walkthrough",
+    ],
+  }[walkthroughStep];
+  document.querySelector("#walkthrough-title").textContent = copy[0];
+  document.querySelector("#walkthrough-description").textContent = copy[1];
+  const button = document.querySelector("#walkthrough-next");
+  button.textContent = copy[2];
+  button.disabled = ["counting", "reading"].includes(walkthroughStep);
+}
+
+function resetWalkthrough() {
+  walkthroughStep = "ready";
+  renderWalkthrough();
+}
+
+async function advanceWalkthrough() {
+  if (!selectedTable?.supportsQueries) return;
+  if (["empty", "unavailable"].includes(walkthroughStep)) {
+    await inspectPage(selectedTable.rootPage);
+    return;
+  }
+  if (walkthroughStep === "rows") {
+    const first = currentResult?.rowLocations?.findIndex(Boolean) ?? -1;
+    if (first >= 0) await inspectResultRow(first);
+    else {
+      walkthroughStep = "unavailable";
+      renderWalkthrough();
+    }
+    return;
+  }
+  if (["counting", "reading"].includes(walkthroughStep)) return;
+  const count = walkthroughStep !== "counted";
+  walkthroughStep = count ? "counting" : "reading";
+  renderWalkthrough();
+  sqlInput.value = `SELECT ${count ? "count(*)" : "*"} FROM ${quoteIdentifier(selectedTable.name)}`;
+  const sequence = querySequence + 1;
+  const result = await runQueryForSelectedTable();
+  if (sequence !== querySequence) return;
+  walkthroughStep = !result
+    ? "ready"
+    : count
+      ? result.rows[0]?.[0] === "0"
+        ? "empty"
+        : "counted"
+      : result.rows.length
+        ? "rows"
+        : "empty";
+  document.querySelector("#trace-disclosure").open = Boolean(result);
+  renderWalkthrough();
+}
+
 function renderOverview(response) {
   const database = response.database;
   overviewVersion++;
@@ -104,6 +204,7 @@ function renderOverview(response) {
   selectedTable = null;
   selectedIndex = null;
   currentResult = null;
+  resetWalkthrough();
   document.body.classList.add("database-open");
   document.querySelector("#intro").hidden = true;
   document.querySelector("#file-name").textContent = response.fileName;
@@ -161,6 +262,7 @@ function renderOverview(response) {
 }
 
 function setQueryEnabled(enabled) {
+  queryOutput.removeAttribute("aria-busy");
   sqlInput.disabled = !enabled;
   queryButton.disabled = !enabled;
   document.querySelectorAll("[data-preset]").forEach((button) => {
@@ -206,6 +308,7 @@ function selectTable(index, runQuery = true) {
   selectedTable = table;
   selectedIndex = null;
   currentResult = null;
+  resetWalkthrough();
   sqlInput.value = "SELECT * FROM " + quoteIdentifier(table.name);
   setQueryEnabled(table.supportsQueries);
   document.querySelector("#query-error").hidden = true;
@@ -229,6 +332,7 @@ function selectIndex(index) {
   selectedIndex = item;
   selectedTable = null;
   currentResult = null;
+  resetWalkthrough();
   setQueryEnabled(false);
   document.querySelector("#query-error").hidden = true;
   document.querySelector("#trace-output").replaceChildren();
@@ -282,13 +386,21 @@ function setView(view) {
 
 function renderQuery(result) {
   currentResult = result;
+  const hasLocations = result.rowLocations?.some(Boolean);
+  function locationCell(rowIndex) {
+    if (!hasLocations) return "";
+    const location = result.rowLocations[rowIndex];
+    return location
+      ? `<td class="row-location-cell"><button type="button" class="row-location" data-row-location="${rowIndex}" aria-label="Page ${location.pageNumber} Cell ${location.cellIndex + 1}; inspect result row ${rowIndex + 1}">Page ${location.pageNumber} <span>Cell ${location.cellIndex + 1}</span></button></td>`
+      : '<td class="muted">Computed</td>';
+  }
   const headers = result.columns
     .map((column) => `<th scope="col">${escapeHtml(column)}</th>`)
     .join("");
   const rows = result.rows
     .map(
       (row, rowIndex) =>
-        `<tr>${row
+        `<tr>${locationCell(rowIndex)}${row
           .map((value, columnIndex) =>
             value.length > 90
               ? `<td><button type="button" class="value-preview" data-cell-row="${rowIndex}" data-cell-column="${columnIndex}">${escapeHtml(value.slice(0, 90))}…<span class="sr-only"> Open full value in ${escapeHtml(result.columns[columnIndex])}, result row ${rowIndex + 1}</span></button></td>`
@@ -302,7 +414,7 @@ function renderQuery(result) {
   queryOutput.innerHTML = `
     <p class="result-summary"><strong>${count.toLocaleString()} ${count === 1 ? "result row" : "result rows"}${result.truncated ? " shown" : ""}</strong><span>Formatted SQLite values</span></p>
     ${result.truncated ? '<p class="notice">Stopped at the 500-row or 4 MiB limit. Select fewer columns or narrow the filter.</p>' : ""}
-    <div class="table-scroll" tabindex="0" role="region" aria-label="Query results"><table><caption class="sr-only">Query results</caption><thead><tr>${headers}</tr></thead><tbody>${rows || `<tr><td colspan="${result.columns.length}">No rows matched. Try All rows or change the filter.</td></tr>`}</tbody></table></div>`;
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Query results"><table><caption class="sr-only">Query results</caption><thead><tr>${hasLocations ? '<th scope="col" class="storage-heading">Stored at</th>' : ""}${headers}</tr></thead><tbody>${rows || `<tr><td colspan="${result.columns.length}">No rows matched. Try All rows or change the filter.</td></tr>`}</tbody></table></div>`;
   renderTrace(result.trace);
 }
 
@@ -338,16 +450,32 @@ function pageLink(number, label = "Page " + number) {
   return `<button type="button" class="page-link" data-page-number="${number}">${escapeHtml(label)}</button>`;
 }
 
-function renderPage(page) {
+function renderPage(page, rowContext = null) {
   currentPage = page;
+  currentRowContext = rowContext;
   hexOffset = 0;
   selectedRegion = null;
   pageDialogTitle.textContent = "Page " + page.pageNumber;
+  const record = rowContext
+    ? page.cells.find((cell) => cell.index === rowContext.location.cellIndex)
+    : null;
+  const rowExplanation = rowContext
+    ? `<section class="row-context" aria-label="Selected result row"><h3>Result row ${rowContext.resultRow} → page ${page.pageNumber}, cell ${rowContext.location.cellIndex + 1}</h3>
+      <p class="row-preview">${rowContext.columns
+        .slice(0, 3)
+        .map(
+          (column, index) =>
+            `<span><strong>${escapeHtml(column)}:</strong> ${escapeHtml(rowContext.values[index].slice(0, 80))}${rowContext.values[index].length > 80 ? "…" : ""}</span>`,
+        )
+        .join("")}</p>
+      <p>${record ? `The highlighted range is this cell's ${record.length} bytes on the page. ${record.overflowPages.length ? `Its record continues on ${record.overflowPages.length} overflow pages; the decoded cell lists their links.` : "The record fits on this page."} Expand Decoded cells to compare the stored values.` : "This cell could not be decoded. The raw page bytes are still available below."}</p></section>`
+    : "";
   pageOutput.innerHTML = `
     <p class="page-type">${escapeHtml(page.pageType)}</p>
     ${page.diagnostic ? '<p class="notice">' + escapeHtml(page.diagnostic) + "</p>" : ""}
+    ${rowExplanation}
     <p>${page.cellCount} cells · snapshot page version</p>
-    <div class="page-navigation"><button type="button" id="page-back" ${pageHistory.length ? "" : "disabled hidden"}>Back to page ${pageHistory.at(-1) || ""}</button>${page.pageNumber > 1 ? pageLink(page.pageNumber - 1, "Previous page") : ""}${page.pageNumber < pageCount ? pageLink(page.pageNumber + 1, "Next page") : ""}<span class="logical-offset">Logical file offset 0x${((page.pageNumber - 1) * pageSize).toString(16).toUpperCase()}</span></div>
+    <div class="page-navigation"><button type="button" id="page-back" ${pageHistory.length ? "" : "disabled hidden"}>Back to page ${pageHistory.at(-1)?.pageNumber || ""}</button>${page.pageNumber > 1 ? pageLink(page.pageNumber - 1, "Previous page") : ""}${page.pageNumber < pageCount ? pageLink(page.pageNumber + 1, "Next page") : ""}<span class="logical-offset">Logical file offset 0x${((page.pageNumber - 1) * pageSize).toString(16).toUpperCase()}</span></div>
     ${page.childPages.length ? `<details id="page-children" ${page.childPages.length <= 4 ? "open" : ""}><summary>Child pages (${page.childPages.length})</summary><div class="child-links">${page.childPages.map((number) => pageLink(number)).join(" ")}</div></details>` : '<p class="muted">No child pages.</p>'}
     <details><summary>Decoded cells (${page.cells.length})</summary>
     <ul class="cell-list">${page.cells
@@ -373,6 +501,17 @@ function renderPage(page) {
     <p id="hex-selection" role="status">All bytes · 256 bytes at a time</p>
     <div class="hex-controls"><button type="button" data-hex-move="-256">Earlier bytes</button><span id="hex-range"></span><button type="button" data-hex-move="256">Later bytes</button></div>
     <div id="hex-grid" class="hex-grid" tabindex="0" role="region" aria-label="Hexadecimal page bytes"></div>`;
+  const region =
+    record && page.regions.find((item) => item.offset === record.offset);
+  if (region) selectHexRegion(region);
+  else renderHex();
+}
+
+function selectHexRegion(region) {
+  selectedRegion = region;
+  hexOffset = Math.floor(region.offset / 16) * 16;
+  document.querySelector("#hex-selection").textContent =
+    `${region.label} · bytes ${region.offset}–${region.offset + region.length - 1} · ${region.length} bytes`;
   renderHex();
 }
 
@@ -522,18 +661,18 @@ async function runQueryForSelectedTable() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ sql }),
     });
-    if (
-      sequence !== querySequence ||
-      version !== overviewVersion ||
-      sql !== sqlInput.value
-    )
+    if (sequence !== querySequence || version !== overviewVersion) return;
+    if (sql !== sqlInput.value) {
+      markQueryChanged();
       return;
+    }
     renderQuery(result);
     setStatus(
       "Query complete · " +
         result.rows.length.toLocaleString() +
         " result rows.",
     );
+    return result;
   } catch (error) {
     if (sequence !== querySequence || version !== overviewVersion) return;
     const alert = document.querySelector("#query-error");
@@ -582,7 +721,11 @@ async function loadTree(tableName) {
   }
 }
 
-async function inspectPage(pageNumber, recordHistory = true) {
+async function inspectPage(
+  pageNumber,
+  recordHistory = true,
+  rowContext = null,
+) {
   if (
     !Number.isInteger(pageNumber) ||
     pageNumber < 1 ||
@@ -597,10 +740,14 @@ async function inspectPage(pageNumber, recordHistory = true) {
     currentPage &&
     currentPage.pageNumber !== pageNumber
   )
-    pageHistory.push(currentPage.pageNumber);
+    pageHistory.push({
+      pageNumber: currentPage.pageNumber,
+      rowContext: currentRowContext,
+    });
   if (!pageDialog.open) {
     pageHistory = [];
     currentPage = null;
+    currentRowContext = null;
     pageDialog.showModal();
   }
   const sequence = ++pageSequence;
@@ -611,12 +758,39 @@ async function inspectPage(pageNumber, recordHistory = true) {
   try {
     const page = await request("/api/pages/" + pageNumber);
     if (sequence !== pageSequence || version !== overviewVersion) return;
-    renderPage(page);
+    renderPage(page, rowContext);
+    return page;
   } catch (error) {
     if (sequence === pageSequence) pageOutput.textContent = error.message;
   } finally {
     if (sequence === pageSequence) pageOutput.removeAttribute("aria-busy");
   }
+}
+
+async function inspectResultRow(index) {
+  const location = currentResult?.rowLocations?.[index];
+  if (!location) return;
+  const page = await inspectPage(location.pageNumber, true, {
+    location,
+    resultRow: index + 1,
+    columns: currentResult.columns,
+    values: currentResult.rows[index],
+  });
+  if (page && walkthroughStep === "rows") {
+    walkthroughStep = "done";
+    renderWalkthrough();
+  }
+}
+
+function markQueryChanged() {
+  querySequence++;
+  queryButton.disabled = !selectedTable?.supportsQueries;
+  queryOutput.removeAttribute("aria-busy");
+  const note = queryOutput.querySelector(".result-summary span");
+  if (note) note.textContent = "Previous query results";
+  if (walkthroughStep !== "ready") resetWalkthrough();
+  const message = "Query changed. Run it to refresh the results.";
+  if (statusElement.textContent !== message) setStatus(message);
 }
 
 function openDatabaseChooser() {
@@ -707,17 +881,26 @@ document.querySelector(".view-switch").addEventListener("keydown", (event) => {
 
 queryForm.addEventListener("submit", (event) => {
   event.preventDefault();
+  resetWalkthrough();
   runQueryForSelectedTable();
 });
+document
+  .querySelector("#walkthrough-next")
+  .addEventListener("click", advanceWalkthrough);
+sqlInput.addEventListener("input", markQueryChanged);
 sqlInput.addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
     event.preventDefault();
-    if (!queryButton.disabled) runQueryForSelectedTable();
+    if (!queryButton.disabled) {
+      resetWalkthrough();
+      runQueryForSelectedTable();
+    }
   }
 });
 document.querySelectorAll("[data-preset]").forEach((button) =>
   button.addEventListener("click", () => {
     if (!selectedTable) return;
+    resetWalkthrough();
     sqlInput.value =
       "SELECT " +
       (button.dataset.preset === "count" ? "count(*)" : "*") +
@@ -741,6 +924,11 @@ document.querySelector("#object-filter").addEventListener("input", (event) => {
 });
 
 workspace.addEventListener("click", (event) => {
+  const location = event.target.closest("[data-row-location]");
+  if (location) {
+    inspectResultRow(Number(location.dataset.rowLocation));
+    return;
+  }
   const page = event.target.closest("[data-page-number]");
   if (page) inspectPage(Number(page.dataset.pageNumber));
   const cell = event.target.closest("[data-cell-row]");
@@ -799,7 +987,7 @@ pageDialog.addEventListener("click", (event) => {
 pageOutput.addEventListener("click", (event) => {
   if (event.target.closest("#page-back")) {
     const previous = pageHistory.pop();
-    if (previous !== undefined) inspectPage(previous, false);
+    if (previous) inspectPage(previous.pageNumber, false, previous.rowContext);
     return;
   }
   const link = event.target.closest("[data-page-number]");
@@ -809,26 +997,15 @@ pageOutput.addEventListener("click", (event) => {
   }
   const regionButton = event.target.closest("[data-region]");
   if (regionButton) {
-    selectedRegion = currentPage.regions.find(
+    const region = currentPage.regions.find(
       (region) => region.offset === Number(regionButton.dataset.regionOffset),
     );
-    if (!selectedRegion) return;
-    hexOffset = Math.floor(selectedRegion.offset / 256) * 256;
-    document.querySelector("#hex-selection").textContent =
-      selectedRegion.label +
-      " · bytes " +
-      selectedRegion.offset +
-      "–" +
-      (selectedRegion.offset + selectedRegion.length - 1) +
-      " · " +
-      selectedRegion.length +
-      " bytes";
-    renderHex();
+    if (region) selectHexRegion(region);
     return;
   }
   const move = event.target.closest("[data-hex-move]");
   if (move) {
-    hexOffset += Number(move.dataset.hexMove);
+    hexOffset = Math.max(0, hexOffset + Number(move.dataset.hexMove));
     renderHex();
   }
 });

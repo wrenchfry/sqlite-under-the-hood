@@ -19,7 +19,7 @@ Open [localhost:5087](http://localhost:5087). Use the bundled sample or upload a
 - Table and index B-trees, overflow pages, schema and free pages.
 - Page hex and ASCII with highlighted headers, pointers and cells.
 - WAL frames and commits, plus structural corruption diagnostics.
-- Query traversal with links to the pages read.
+- Query traversal and a guided walkthrough. Open any result row's storage link to highlight its record bytes.
 
 ## Limits and snapshots
 

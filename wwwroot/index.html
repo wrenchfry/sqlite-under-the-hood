@@ -48,12 +48,12 @@
         <div class="intro-copy">
           <p class="overline">SQLite file inspector</p>
           <h1 id="page-title">
-            From a row to the bytes<br class="desktop-break" />
-            that store it.
+            See the pages behind<br class="desktop-break" />
+            your SQLite rows.
           </h1>
           <p>
-            Open a database, follow its B-tree, and inspect the page underneath.
-            A small SQL reader makes each step visible.
+            Learn how a database stores its data. Open the sample, run a query,
+            and follow a result row to its page and record bytes.
           </p>
           <div class="start-actions">
             <button class="primary" id="open-sample" type="button">
@@ -243,6 +243,22 @@
               aria-labelledby="query-tab"
               tabindex="0"
             >
+              <details id="walkthrough" class="walkthrough" open>
+                <summary>Walk through a query</summary>
+                <div class="walkthrough-body">
+                  <div aria-live="polite">
+                    <h3 id="walkthrough-title">Follow a row to its bytes</h3>
+                    <p id="walkthrough-description">
+                      Count the rows, read a stored record, then inspect the
+                      bytes that hold it. A page is a fixed-size block in the
+                      database file.
+                    </p>
+                  </div>
+                  <button id="walkthrough-next" type="button">
+                    Start walkthrough
+                  </button>
+                </div>
+              </details>
               <form id="query-form">
                 <div class="query-heading">
                   <label for="sql">SQL query</label>

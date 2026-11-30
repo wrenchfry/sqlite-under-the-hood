@@ -26,7 +26,8 @@ async function checkAccessibility(page, label) {
     result.violations.map((issue) => ({
       id: issue.id,
       impact: issue.impact,
-      elements: issue.nodes.map((node) => node.target),
+      count: issue.nodes.length,
+      elements: issue.nodes.slice(0, 5).map((node) => node.target),
     })),
     [],
     label,
@@ -89,6 +90,156 @@ async function noPageOverflow(page) {
     );
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#value-dialog").isVisible(), false);
+
+    await page
+      .getByRole("button", { name: "Start walkthrough", exact: true })
+      .click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#walkthrough-title").textContent ===
+        "1. Read the count",
+    );
+    assert.match(
+      await page.locator("#walkthrough-description").textContent(),
+      /answer is 160/,
+    );
+    assert.equal(await page.locator("[data-row-location]").count(), 0);
+    assert.equal(
+      await page.locator("#query-output tbody td").textContent(),
+      "160",
+    );
+    const rowsResponse = page.waitForResponse((response) =>
+      response.url().endsWith("/api/query"),
+    );
+    await page
+      .getByRole("button", { name: "Show stored rows", exact: true })
+      .click();
+    const rowResult = await (await rowsResponse).json();
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#walkthrough-title").textContent ===
+        "2. Follow a stored row",
+    );
+    assert.equal(await page.locator("[data-row-location]").count(), 160);
+    assert.equal(
+      await page.locator("#trace-disclosure").getAttribute("open"),
+      "",
+    );
+    const firstRecordResponse = page.waitForResponse((response) =>
+      response
+        .url()
+        .endsWith(`/api/pages/${rowResult.rowLocations[0].pageNumber}`),
+    );
+    await page
+      .getByRole("button", { name: "Inspect first row", exact: true })
+      .click();
+    const firstRecordPage = await (await firstRecordResponse).json();
+    await page.locator(".row-context").waitFor();
+    assert.match(await page.locator(".row-context").textContent(), /Desk lamp/);
+    assert.match(
+      await page.locator("#hex-selection").textContent(),
+      new RegExp(`^Cell ${rowResult.rowLocations[0].cellIndex + 1} · bytes`),
+    );
+    assert.ok((await page.locator(".hex-byte.selected").count()) > 0);
+    const firstRecordCell = firstRecordPage.cells.find(
+      (cell) => cell.index === rowResult.rowLocations[0].cellIndex,
+    );
+    assert.match(
+      await page.locator("#hex-range").textContent(),
+      new RegExp(`^${Math.floor(firstRecordCell.offset / 16) * 16}–`),
+    );
+    await checkAccessibility(page, "result-record");
+    await page.screenshot({
+      path: path.join(artifacts, "result-record-desktop.png"),
+      fullPage: true,
+    });
+    await page.keyboard.press("Escape");
+    assert.equal(
+      await page.locator("#walkthrough-title").textContent(),
+      "3. Read the record bytes",
+    );
+
+    const overflowLocation = rowResult.rowLocations[1];
+    const recordResponse = page.waitForResponse((response) =>
+      response.url().endsWith(`/api/pages/${overflowLocation.pageNumber}`),
+    );
+    await page.locator('[data-row-location="1"]').click();
+    const recordPage = await (await recordResponse).json();
+    const overflowCell = recordPage.cells.find(
+      (cell) => cell.index === overflowLocation.cellIndex,
+    );
+    await page.locator(".row-context").waitFor();
+    assert.match(
+      await page.locator(".row-context").textContent(),
+      /continues on .* overflow pages/,
+    );
+    await page.locator("#page-output details > summary").click();
+    await page
+      .locator(".cell-list li")
+      .nth(overflowLocation.cellIndex)
+      .getByRole("button", {
+        name: `Page ${overflowCell.overflowPages[0]}`,
+        exact: true,
+      })
+      .click();
+    await page
+      .getByRole("heading", {
+        name: `Page ${overflowCell.overflowPages[0]}`,
+        exact: true,
+      })
+      .waitFor();
+    await page.locator("#hex-grid .hex-byte").first().waitFor();
+    assert.equal(await page.locator(".row-context").count(), 0);
+    await page.locator("#page-back").click();
+    await page.locator(".row-context").waitFor();
+    assert.match(
+      await page.locator(".row-context").textContent(),
+      /Result row 2/,
+    );
+    assert.ok((await page.locator(".hex-byte.selected").count()) > 0);
+    await page.keyboard.press("Escape");
+
+    let releaseQuery;
+    let responseReady;
+    const delayedQuery = new Promise((resolve) => {
+      releaseQuery = resolve;
+    });
+    const queryStarted = new Promise((resolve) => {
+      responseReady = resolve;
+    });
+    await page.route("**/api/query", async (route) => {
+      const response = await route.fetch();
+      responseReady();
+      await delayedQuery;
+      await route.fulfill({ response });
+    });
+    try {
+      await page.locator("#sql").fill("SELECT count(*) FROM inventory");
+      await page.locator('#query-form button[type="submit"]').click();
+      await queryStarted;
+      await page.locator("#sql").fill("SELECT name FROM inventory");
+      const responseArrived = page.waitForResponse((response) =>
+        response.url().endsWith("/api/query"),
+      );
+      releaseQuery();
+      await responseArrived;
+      assert.equal(
+        await page.locator("#query-output").getAttribute("aria-busy"),
+        null,
+      );
+      assert.equal(
+        await page.locator("#status").textContent(),
+        "Query changed. Run it to refresh the results.",
+      );
+      assert.equal(await page.locator("#query-output tbody tr").count(), 160);
+      assert.match(
+        await page.locator(".result-summary").textContent(),
+        /Previous query results/,
+      );
+    } finally {
+      releaseQuery();
+      await page.unroute("**/api/query");
+    }
 
     await page.getByRole("tab", { name: "Schema", exact: true }).click();
     await page.locator("#schema-output .schema-sql").waitFor();
@@ -207,6 +358,15 @@ async function noPageOverflow(page) {
       fullPage: true,
     });
     await checkAccessibility(page, "mobile");
+    await page.locator('[data-row-location="0"]').click();
+    await page.locator(".row-context").waitFor();
+    await noPageOverflow(page);
+    await checkAccessibility(page, "mobile-record");
+    await page.screenshot({
+      path: path.join(artifacts, "result-record-mobile.png"),
+      fullPage: true,
+    });
+    await page.keyboard.press("Escape");
     await page
       .getByRole("button", { name: "Inspect root page", exact: true })
       .click();
@@ -222,7 +382,7 @@ async function noPageOverflow(page) {
     await page.keyboard.press("Escape");
     assert.deepEqual(errors, []);
     console.log(
-      "Chrome checks passed: desktop/mobile layout, keyboard tabs, SQL shortcut, long values, page history, retained snapshot after upload failure, and WCAG A/AA checks.",
+      "Chrome checks passed: guided query walkthrough, row-to-record links, overflow navigation, edited-query recovery, desktop/mobile layout, keyboard controls, upload recovery and WCAG A/AA checks.",
     );
   } finally {
     await browser.close();

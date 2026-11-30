@@ -65,6 +65,27 @@ function clickView(view) {
     document.querySelector("#trace-output").textContent,
     /rows examined/,
   );
+  document.querySelector("#walkthrough-next").click();
+  await until(
+    () =>
+      document.querySelector("#walkthrough-title").textContent ===
+      "1. Read the count",
+    "guided count",
+  );
+  assert.equal(document.querySelectorAll("[data-row-location]").length, 0);
+  document.querySelector("#walkthrough-next").click();
+  await until(
+    () =>
+      document.querySelector("#walkthrough-title").textContent ===
+      "2. Follow a stored row",
+    "guided rows",
+  );
+  assert.equal(document.querySelectorAll("[data-row-location]").length, 160);
+  document.querySelector("#walkthrough-next").click();
+  await until(() => document.querySelector(".row-context"), "guided record");
+  assert.match(document.querySelector(".row-context").textContent, /Desk lamp/);
+  assert.ok(document.querySelector(".hex-byte.selected"));
+  document.querySelector("#close-page-dialog").click();
 
   clickView("tree");
   await until(

@@ -44,8 +44,9 @@ public sealed class ExplorerStore : IDisposable
                 throw new ArgumentException("Database files must be 10 MB or smaller.");
             }
 
-            using var database = new SqliteDatabase(temporaryPath);
-            var overview = new ExplorerOverview(SafeFileName(file.FileName), database.Overview());
+            ExplorerOverview overview;
+            using (var database = new SqliteDatabase(temporaryPath))
+                overview = new ExplorerOverview(SafeFileName(file.FileName), database.Overview());
             File.Move(temporaryPath, databasePath);
 
             var previousPath = session.Path;

@@ -6,7 +6,7 @@ namespace SqliteUnderTheHood;
 
 public sealed class ExplorerStore : IDisposable
 {
-    public const long MaximumUploadBytes = 10 * 1024 * 1024;
+    public const long MaximumUploadBytes = 128 * 1024 * 1024;
     public const string SessionInitializedKey = "database-open";
     private static readonly TimeSpan SessionRetention = TimeSpan.FromMinutes(30);
     private static readonly HashSet<string> SupportedExtensions = [".db", ".sqlite", ".sqlite3"];
@@ -22,7 +22,7 @@ public sealed class ExplorerStore : IDisposable
         DeleteExpiredOrphanedUploads();
     }
 
-    public async Task<ExplorerOverview> LoadAsync(string sessionId, IFormFile file, CancellationToken cancellationToken)
+    public async Task<ExplorerOverview> LoadAsync(string sessionId, IFormFile file, CancellationToken cancellationToken, IFormFile? wal = null)
     {
         ValidateUpload(file);
         CleanupExpiredSessions();
@@ -34,25 +34,19 @@ public sealed class ExplorerStore : IDisposable
 
         try
         {
-            await using (var destination = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, FileOptions.SequentialScan))
-            {
-                await file.CopyToAsync(destination, cancellationToken);
-            }
-
-            if (new FileInfo(temporaryPath).Length > MaximumUploadBytes)
-            {
-                throw new ArgumentException("Database files must be 10 MB or smaller.");
-            }
-
+            await CopyUpload(file, temporaryPath, cancellationToken);
+            if (wal is not null) await CopyUpload(wal, temporaryPath + "-wal", cancellationToken);
             ExplorerOverview overview;
             using (var database = new SqliteDatabase(temporaryPath))
                 overview = new ExplorerOverview(SafeFileName(file.FileName), database.Overview());
             File.Move(temporaryPath, databasePath);
+            if (wal is not null) File.Move(temporaryPath + "-wal", databasePath + "-wal");
 
             var previousPath = session.Path;
             if (previousPath is not null && File.Exists(previousPath))
             {
                 File.Delete(previousPath);
+                File.Delete(previousPath + "-wal");
             }
 
             session.Path = databasePath;
@@ -62,7 +56,7 @@ public sealed class ExplorerStore : IDisposable
         }
         catch
         {
-            foreach (var path in new[] { temporaryPath, databasePath })
+            foreach (var path in new[] { temporaryPath, databasePath, temporaryPath + "-wal", databasePath + "-wal" })
             {
                 if (File.Exists(path))
                 {
@@ -91,6 +85,26 @@ public sealed class ExplorerStore : IDisposable
 
     public IReadOnlyList<PageTreeNode> GetTableTree(string sessionId, string tableName) =>
         UseDatabase(sessionId, (database, _) => database.GetTableTree(tableName));
+
+    public WalInspection InspectWal(string sessionId) => UseDatabase(sessionId, (database, _) => database.Wal);
+    public FreelistInspection InspectFreelist(string sessionId) => UseDatabase(sessionId, (database, _) => database.InspectFreelist());
+    public DiagnosticReport Diagnose(string sessionId) => UseDatabase(sessionId, (database, _) => database.Diagnose());
+
+    private static async Task CopyUpload(IFormFile file, string path, CancellationToken cancellationToken)
+    {
+        if (file.Length is < 1 or > MaximumUploadBytes) throw new ArgumentException("Each upload must be between 1 byte and 128 MiB.");
+        await using var source = file.OpenReadStream();
+        await using var destination = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous);
+        var buffer = new byte[81920];
+        long total = 0;
+        int count;
+        while ((count = await source.ReadAsync(buffer, cancellationToken)) > 0)
+        {
+            total += count;
+            if (total > MaximumUploadBytes) throw new ArgumentException("Each upload must be 128 MiB or smaller.");
+            await destination.WriteAsync(buffer.AsMemory(0, count), cancellationToken);
+        }
+    }
 
     private TResult UseDatabase<TResult>(string sessionId, Func<SqliteDatabase, string, TResult> action)
     {
@@ -124,7 +138,7 @@ public sealed class ExplorerStore : IDisposable
 
         if (file.Length > MaximumUploadBytes)
         {
-            throw new ArgumentException("Database files must be 10 MB or smaller.");
+            throw new ArgumentException("Database files must be 128 MiB or smaller.");
         }
 
         var extension = Path.GetExtension(file.FileName.Replace('\\', '/'));
@@ -183,6 +197,7 @@ public sealed class ExplorerStore : IDisposable
                         if (session.Path is not null && File.Exists(session.Path))
                         {
                             File.Delete(session.Path);
+                            File.Delete(session.Path + "-wal");
                         }
                     }
                 }

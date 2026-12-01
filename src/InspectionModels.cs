@@ -11,7 +11,9 @@ public sealed record TableDefinition(string Name, int RootPage, string Sql, IRea
 public sealed record IndexDefinition(string Name, int RootPage, string Sql);
 public sealed record DatabaseOverview(int PageSize, int PageCount, long FileSizeBytes, string TextEncoding, IReadOnlyList<TableDefinition> Tables,
     IReadOnlyList<IndexDefinition> Indexes, string Snapshot);
-public sealed record QueryResult(IReadOnlyList<string> Columns, IReadOnlyList<IReadOnlyList<string>> Rows, bool Truncated, QueryTrace? Trace = null);
+public sealed record RowLocation(int PageNumber, int CellIndex);
+public sealed record QueryResult(IReadOnlyList<string> Columns, IReadOnlyList<IReadOnlyList<string>> Rows, bool Truncated, QueryTrace? Trace = null,
+    IReadOnlyList<RowLocation?>? RowLocations = null);
 public sealed record TraversalStep(int PageNumber, string PageType, int CellCount, IReadOnlyList<int> ChildPages);
 public sealed class QueryTrace
 {
@@ -30,8 +32,9 @@ internal sealed record Schema(string Type, string Name, int RootPage, string Sql
 public sealed record WalFrame(int Number, int PageNumber, int DatabasePages, bool IsCommit);
 public sealed record WalInspection(bool Present, int PageSize, int CommittedFrames, int DatabasePages, IReadOnlyList<WalFrame> Frames, string Message);
 
-public sealed class SqliteRow(IReadOnlyList<object?> values, long? rowId = null, string? rowIdColumn = null)
+public sealed class SqliteRow(IReadOnlyList<object?> values, long? rowId = null, string? rowIdColumn = null, RowLocation? location = null)
 {
+    public RowLocation? Location { get; } = location;
     public string Text(int index) => Format(values.ElementAtOrDefault(index));
     public string ValueFor(string column, IReadOnlyList<string> columns) => Format(Raw(column, columns));
     public object? Raw(string column, IReadOnlyList<string> columns)

@@ -277,15 +277,17 @@ public sealed partial class SqliteDatabase : IDisposable
                 throw new NotSupportedException($"Page {pageNumber} is not a table B-tree page.");
             }
 
-            foreach (var cell in pageHeader.CellOffsets)
+            for (var cellIndex = 0; cellIndex < pageHeader.CellOffsets.Count; cellIndex++)
             {
+                var cell = pageHeader.CellOffsets[cellIndex];
                 var cellEnd = PageStart(pageNumber) + usablePageSize;
                 var (size, sizeBytes) = Varint(cell, cellEnd);
                 var (rowId, idBytes) = Varint(checked(cell + sizeBytes), cellEnd);
                 var payloadOffset = checked(cell + sizeBytes + idBytes);
                 var payloadSize = CheckedPayloadSize(size);
                 if (trace is not null) trace.RowsExamined++;
-                yield return new SqliteRow(RecordDecoder.Read(Payload(pageNumber, payloadOffset, payloadSize), encoding), unchecked((long)rowId), rowIdColumn);
+                yield return new SqliteRow(RecordDecoder.Read(Payload(pageNumber, payloadOffset, payloadSize), encoding), unchecked((long)rowId), rowIdColumn,
+                    new RowLocation(pageNumber, cellIndex));
             }
         }
     }

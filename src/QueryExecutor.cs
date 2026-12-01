@@ -40,6 +40,7 @@ public sealed partial class SqliteDatabase
         }
 
         var resultRows = new List<IReadOnlyList<string>>();
+        var locations = new List<RowLocation?>();
         var resultBytes = 0;
         var truncated = false;
         foreach (var row in rows)
@@ -50,8 +51,9 @@ public sealed partial class SqliteDatabase
             if (rowBytes > 4 * 1024 * 1024 - resultBytes) { truncated = true; break; }
             resultBytes += rowBytes;
             resultRows.Add(values);
+            locations.Add(row.Location);
         }
-        return new QueryResult(columns, resultRows, truncated, trace);
+        return new QueryResult(columns, resultRows, truncated, trace, locations);
     }
 
 }

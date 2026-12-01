@@ -10,6 +10,50 @@ public sealed class InspectionTests
     [Theory]
     [InlineData(512)]
     [InlineData(65536)]
+    public void QueryLocationsIdentifyProjectedRecordsAfterFilteringAndTruncation(int pageSize)
+    {
+        using var fixture = new DatabaseFixture($"""
+            PRAGMA page_size={pageSize};
+            CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT, notes TEXT);
+            WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<80)
+            INSERT INTO items SELECT x, printf('item-%03d', x), hex(zeroblob(600)) FROM n;
+            """);
+        using var database = new SqliteDatabase(fixture.Path);
+        var result = database.RunQuery("SELECT name FROM items WHERE id != 1", maximumRows: 7);
+
+        Assert.True(result.Truncated);
+        Assert.Equal(7, result.Rows.Count);
+        Assert.NotNull(result.RowLocations);
+        Assert.Equal(result.Rows.Count, result.RowLocations.Count);
+        for (var index = 0; index < result.Rows.Count; index++)
+        {
+            var location = Assert.IsType<RowLocation>(result.RowLocations[index]);
+            var page = database.InspectPage(location.PageNumber);
+            var cell = Assert.Single(page.Cells, cell => cell.Index == location.CellIndex);
+            Assert.Equal((long)index + 2, cell.RowId);
+            Assert.Equal(result.Rows[index][0], cell.Values[1]);
+            Assert.Contains(page.Regions, region => region.Offset == cell.Offset && region.Length == cell.Length);
+            if (pageSize == 512) Assert.NotEmpty(cell.OverflowPages);
+        }
+    }
+
+    [Fact]
+    public void EmptyResultsAndComputedCountsHaveNoStoredRecordToInspect()
+    {
+        using var fixture = new DatabaseFixture("CREATE TABLE items(id INTEGER PRIMARY KEY);");
+        using var database = new SqliteDatabase(fixture.Path);
+        var empty = database.RunQuery("SELECT * FROM items");
+        Assert.Empty(empty.Rows);
+        Assert.NotNull(empty.RowLocations);
+        Assert.Empty(empty.RowLocations);
+        var count = database.RunQuery("SELECT count(*) FROM items");
+        Assert.Equal("0", count.Rows.Single().Single());
+        Assert.Null(count.RowLocations);
+    }
+
+    [Theory]
+    [InlineData(512)]
+    [InlineData(65536)]
     public void InspectsIndexRecordsOverflowAndFreelist(int pageSize)
     {
         using var fixture = new DatabaseFixture($"""
@@ -47,7 +91,11 @@ public sealed class InspectionTests
         File.Copy(fixture.Path + "-wal", snapshot + "-wal");
         using (var database = new SqliteDatabase(snapshot))
         {
-            Assert.Equal("42", database.RunQuery("SELECT id FROM items").Rows.Single().Single());
+            var result = database.RunQuery("SELECT id FROM items");
+            Assert.Equal("42", result.Rows.Single().Single());
+            var location = Assert.IsType<RowLocation>(Assert.Single(result.RowLocations!));
+            var cell = database.InspectPage(location.PageNumber).Cells[location.CellIndex];
+            Assert.Equal("42", Assert.Single(cell.Values));
             Assert.True(database.Wal.Present);
             Assert.True(database.Wal.CommittedFrames > 0);
             Assert.Contains(database.Wal.Frames, f => f.IsCommit);

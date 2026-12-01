@@ -1,4 +1,7 @@
 # Local SQLite files
+node_modules/
+tests/web/artifacts/
+tests/web/before-*.png
 *.db
 *.sqlite
 *.sqlite3

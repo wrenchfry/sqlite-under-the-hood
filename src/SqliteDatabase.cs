@@ -105,102 +105,6 @@ public sealed partial class SqliteDatabase : IDisposable
     public IEnumerable<SqliteRow> ReadRows(TableDefinition table) => ReadPage(table.RootPage, table.RowIdColumn);
     public DatabaseOverview Overview() => new(PageSize, PageCount, FileSizeBytes, TextEncoding, Tables, Indexes, Wal.Message);
 
-    public QueryResult RunQuery(string queryText, int maximumRows = 500)
-    {
-        if (maximumRows is < 1 or > 1_000) throw new ArgumentOutOfRangeException(nameof(maximumRows));
-
-        var query = SelectQuery.Parse(queryText);
-        var table = GetTable(query.Table);
-        var columns = query.Columns is ["*"] ? table.Columns : query.Columns;
-        if (!query.IsCount)
-        {
-            foreach (var column in columns)
-            {
-                if (!table.Columns.Contains(column, StringComparer.OrdinalIgnoreCase))
-                {
-                    throw new ArgumentException($"No column named '{column}' exists in table '{table.Name}'.");
-                }
-            }
-        }
-
-        if (query.Filter is not null && !table.Columns.Contains(query.Filter.Column, StringComparer.OrdinalIgnoreCase))
-        {
-            throw new ArgumentException($"No column named '{query.Filter.Column}' exists in table '{table.Name}'.");
-        }
-
-        var rows = ReadRows(table).Where(row => query.Filter is null || query.Filter.Matches(row, table.Columns));
-
-        if (query.IsCount)
-        {
-            return new QueryResult(["count(*)"], [[rows.Count().ToString(CultureInfo.InvariantCulture)]], false);
-        }
-
-        var materializedRows = rows.Take(maximumRows + 1).ToList();
-        var truncated = materializedRows.Count > maximumRows;
-        return new QueryResult(
-            columns,
-            materializedRows.Take(maximumRows).Select(row => (IReadOnlyList<string>)columns.Select(column => row.ValueFor(column, table.Columns)).ToList()).ToList(),
-            truncated);
-    }
-
-    public PageInspection InspectPage(int pageNumber, int maximumPreviewBytes = 65536)
-    {
-        if (maximumPreviewBytes is < 1 or > 65536) throw new ArgumentOutOfRangeException(nameof(maximumPreviewBytes));
-
-        var pageStart = PageStart(pageNumber);
-        var headerOffset = pageNumber == 1 ? 100 : 0;
-        if (bytes[pageStart + headerOffset] is not (0x02 or 0x05 or 0x0a or 0x0d))
-            return new PageInspection(pageNumber, "Raw / overflow / freelist page", 0, [], [],
-                Convert.ToHexString(bytes.AsSpan(pageStart, Math.Min(maximumPreviewBytes, PageSize))), []);
-        var pageHeader = ReadBtreeHeader(pageNumber);
-        var cells = pageHeader.CellOffsets.Select((offset, index) => DescribeCell(pageNumber, index, offset, pageHeader.PageType)).ToList();
-        var children = pageHeader.ChildPages;
-        var previewLength = Math.Min(maximumPreviewBytes, PageSize);
-        var regions = new List<HexRegion>();
-        if (pageNumber == 1) regions.Add(new(0, 100, "Database header"));
-        var headerSize = pageHeader.PageType is 0x02 or 0x05 ? 12 : 8;
-        regions.Add(new(headerOffset, headerSize, "B-tree header"));
-        regions.Add(new(headerOffset + headerSize, cells.Count * 2, "Cell pointer array"));
-        regions.AddRange(cells.Select(cell => new HexRegion(cell.Offset, cell.Length, $"Cell {cell.Index + 1}")));
-
-        return new PageInspection(
-            pageNumber,
-            PageTypeName(pageHeader.PageType),
-            pageHeader.CellOffsets.Count,
-            children,
-            cells,
-            Convert.ToHexString(bytes.AsSpan(pageStart, previewLength)), regions);
-    }
-
-    public IReadOnlyList<PageTreeNode> GetTableTree(string tableName)
-    {
-        var nodes = new List<PageTreeNode>();
-        var pendingPages = new Stack<int>();
-        var visitedPages = new HashSet<int>();
-        var root = tables.FirstOrDefault(x => x.Name.Equals(tableName, StringComparison.OrdinalIgnoreCase))?.RootPage
-            ?? Indexes.FirstOrDefault(x => x.Name.Equals(tableName, StringComparison.OrdinalIgnoreCase))?.RootPage
-            ?? throw new ArgumentException($"No table or index named '{tableName}' exists.");
-        pendingPages.Push(root);
-
-        while (pendingPages.TryPop(out var pageNumber))
-        {
-            if (!visitedPages.Add(pageNumber))
-            {
-                throw new InvalidDataException("The table B-tree contains a page cycle or duplicate child page.");
-            }
-
-            var pageHeader = ReadBtreeHeader(pageNumber);
-            if (nodes.Count >= 10_000) throw new NotSupportedException("Tree visualization is limited to 10,000 pages.");
-            nodes.Add(new PageTreeNode(pageNumber, PageTypeName(pageHeader.PageType), pageHeader.CellOffsets.Count, pageHeader.ChildPages));
-            for (var index = pageHeader.ChildPages.Count - 1; index >= 0; index--)
-            {
-                pendingPages.Push(pageHeader.ChildPages[index]);
-            }
-        }
-
-        return nodes;
-    }
-
     public void Dispose() => bytes.Dispose();
 
     private PageCell DescribeCell(int page, int index, int offset, byte type)
@@ -289,6 +193,22 @@ public sealed partial class SqliteDatabase : IDisposable
         var pointerArrayBytes = checked(cellCount * sizeof(ushort));
         EnsureRange(pointerArray, pointerArrayBytes, pageStart + usablePageSize, "B-tree cell pointers extend beyond their page.");
         var firstCellOffset = checked(pointerArray + pointerArrayBytes);
+        var contentStart = Read16(headerOffset + 5) is 0 ? 65536 : Read16(headerOffset + 5);
+        if (contentStart < firstCellOffset - pageStart || contentStart > usablePageSize || bytes[headerOffset + 7] > 60)
+            throw new InvalidDataException($"Page {pageNumber} has an invalid cell-content boundary or fragment count.");
+        var freeblocks = new List<HexRegion>();
+        var block = (int)Read16(headerOffset + 1);
+        while (block != 0)
+        {
+            if (block < contentStart || block > usablePageSize - 4)
+                throw new InvalidDataException($"Page {pageNumber} has an invalid freeblock offset.");
+            var following = Read16(pageStart + block);
+            var size = Read16(pageStart + block + 2);
+            if (size < 4 || block + size > usablePageSize || following != 0 && following < block + size)
+                throw new InvalidDataException($"Page {pageNumber} has an overlapping or cyclic freeblock chain.");
+            freeblocks.Add(new(block, size, "Freeblock"));
+            block = following;
+        }
         var cellOffsets = new List<int>(cellCount);
         var distinctCellOffsets = new HashSet<int>();
         var childPages = new List<int>(isInterior ? cellCount + 1 : 0);
@@ -296,7 +216,7 @@ public sealed partial class SqliteDatabase : IDisposable
         for (var index = 0; index < cellCount; index++)
         {
             var relativeOffset = Read16(pointerArray + index * sizeof(ushort));
-            if (relativeOffset < firstCellOffset - pageStart || relativeOffset >= usablePageSize)
+            if (relativeOffset < contentStart || relativeOffset >= usablePageSize)
             {
                 throw new InvalidDataException($"Cell {index} on page {pageNumber} has an invalid offset.");
             }
@@ -320,10 +240,10 @@ public sealed partial class SqliteDatabase : IDisposable
             childPages.Add(ReadRequiredPageReference(headerOffset + 8));
         }
 
-        return new BtreePageHeader(pageType, cellOffsets, childPages);
+        return new BtreePageHeader(pageType, cellOffsets, childPages, freeblocks);
     }
 
-    private IEnumerable<SqliteRow> ReadPage(int page, string? rowIdColumn = null)
+    private IEnumerable<SqliteRow> ReadPage(int page, string? rowIdColumn = null, QueryTrace? trace = null)
     {
         var pendingPages = new Stack<int>();
         var visitedPages = new HashSet<int>();
@@ -337,6 +257,11 @@ public sealed partial class SqliteDatabase : IDisposable
             }
 
             var pageHeader = ReadBtreeHeader(pageNumber);
+            if (trace is not null)
+            {
+                trace.PagesVisited++;
+                if (trace.Steps.Count < 512) trace.Steps.Add(new(pageNumber, PageTypeName(pageHeader.PageType), pageHeader.CellOffsets.Count, pageHeader.ChildPages));
+            }
             if (pageHeader.PageType == 0x05)
             {
                 for (var index = pageHeader.ChildPages.Count - 1; index >= 0; index--)
@@ -359,6 +284,7 @@ public sealed partial class SqliteDatabase : IDisposable
                 var (rowId, idBytes) = Varint(checked(cell + sizeBytes), cellEnd);
                 var payloadOffset = checked(cell + sizeBytes + idBytes);
                 var payloadSize = CheckedPayloadSize(size);
+                if (trace is not null) trace.RowsExamined++;
                 yield return new SqliteRow(RecordDecoder.Read(Payload(pageNumber, payloadOffset, payloadSize), encoding), unchecked((long)rowId), rowIdColumn);
             }
         }
@@ -501,7 +427,7 @@ public sealed partial class SqliteDatabase : IDisposable
         }
     }
 
-    private sealed record BtreePageHeader(byte PageType, IReadOnlyList<int> CellOffsets, IReadOnlyList<int> ChildPages);
+    private sealed record BtreePageHeader(byte PageType, IReadOnlyList<int> CellOffsets, IReadOnlyList<int> ChildPages, IReadOnlyList<HexRegion> Freeblocks);
 
     internal static string Unquote(string value) => value.Trim() switch
     {

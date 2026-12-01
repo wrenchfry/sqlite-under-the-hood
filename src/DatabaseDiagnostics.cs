@@ -66,6 +66,10 @@ public sealed partial class SqliteDatabase
                 {
                     var header = ReadBtreeHeader(number);
                     var inspection = InspectPage(number, 1);
+                    if (inspection.Diagnostic is not null) issues.Add(new("error", number, inspection.Diagnostic));
+                    foreach (var cell in inspection.Cells)
+                        if (header.Freeblocks.Any(block => cell.Offset < block.Offset + block.Length && block.Offset < cell.Offset + cell.Length))
+                            issues.Add(new("error", number, "A cell overlaps a freeblock."));
                     var ranges = inspection.Cells.OrderBy(c => c.Offset).ToList();
                     for (var i = 1; i < ranges.Count; i++)
                         if (ranges[i - 1].Offset + ranges[i - 1].Length > ranges[i].Offset)

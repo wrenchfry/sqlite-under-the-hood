@@ -1,5 +1,6 @@
 # Local SQLite files
 node_modules/
+.hallmark/
 tests/web/artifacts/
 tests/web/before-*.png
 *.db

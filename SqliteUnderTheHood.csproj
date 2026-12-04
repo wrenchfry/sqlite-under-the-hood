@@ -11,6 +11,7 @@
     <Content Include="sample.db" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Remove="tests\**\*.cs" />
     <Content Remove="tests\**" />
+    <Content Remove="**\.hallmark\**" />
     <EmbeddedResource Remove="tests\**" />
     <None Remove="tests\**" />
   </ItemGroup>

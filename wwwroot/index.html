@@ -44,6 +44,11 @@
       </div>
     </header>
     <main id="main-content" tabindex="-1">
+      <noscript
+        ><p class="notice">
+          JavaScript is required to open and inspect databases.
+        </p></noscript
+      >
       <section id="intro" class="intro" aria-labelledby="page-title">
         <div class="intro-copy">
           <h1 id="page-title">Inspect a SQLite database</h1>
@@ -69,7 +74,7 @@
         <section class="database-summary" aria-labelledby="summary-title">
           <div class="summary-file">
             <h1 id="summary-title" tabindex="-1">
-              <span id="file-name">—</span>
+              <span id="file-name"></span>
             </h1>
           </div>
           <dl id="metadata" class="metadata"></dl>
@@ -129,25 +134,27 @@
               <p id="no-objects" class="muted" hidden>
                 No matching tables or indexes.
               </p>
+              <form id="page-jump" class="page-jump">
+                <label for="page-number">Page number</label>
+                <div>
+                  <input
+                    id="page-number"
+                    type="number"
+                    min="1"
+                    value="1"
+                    required
+                  /><button type="submit">Go</button>
+                </div>
+              </form>
             </details>
-            <form id="page-jump" class="page-jump">
-              <label for="page-number">Page number</label>
-              <div>
-                <input
-                  id="page-number"
-                  type="number"
-                  min="1"
-                  value="1"
-                  required
-                /><button type="submit">Go</button>
-              </div>
-            </form>
           </aside>
           <section class="explorer-main" aria-label="Selected object">
             <div class="table-toolbar">
               <div>
-                <span id="selection-kind" class="overline">Table</span>
-                <h2 id="selected-table">Choose a table</h2>
+                <div class="object-title">
+                  <h2 id="selected-table">Choose a table</h2>
+                  <span id="selection-kind">Table</span>
+                </div>
                 <p id="object-description" class="muted"></p>
               </div>
               <button id="inspect-root" type="button" disabled>

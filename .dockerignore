@@ -1,4 +1,5 @@
 .git
+**/.hallmark
 .vs
 **/bin
 **/obj
